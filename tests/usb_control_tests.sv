@@ -1,0 +1,1692 @@
+// ============================================================
+// USB PHY control tests
+//
+// Classes:
+//   usb_phy_attach_chirp_integration_test
+//   usb_phy_suspend_resume_wakeup_test
+//   usb_phy_hs_test_modes_test
+//   usb_phy_control_rx_drain_test
+//
+// This file uses the existing package timescale and environment.
+// ============================================================
+
+
+// ============================================================
+// Attach, reset, chirp and fallback test
+// ============================================================
+
+class usb_phy_attach_chirp_integration_test extends usb_base_test;
+
+  `uvm_component_utils(usb_phy_attach_chirp_integration_test)
+
+  function new(string n, uvm_component p);
+    super.new(n, p);
+  endfunction
+
+
+  task bad_hub_chirp(int kind);
+
+    int guard;
+    int count;
+
+    vif.diag_mode = 1;
+    env.sie.mon.fault_mode = 1;
+
+    @(negedge vif.clk);
+
+    vif.rst_n      = 0;
+    vif.connect_en = 0;
+    vif.hs_squelch = 1;
+
+    {vif.analog_dp, vif.analog_dm} = 2'b10;
+
+    repeat (24)
+      @(negedge vif.clk);
+
+    vif.rst_n      = 1;
+    vif.connect_en = 1;
+
+    repeat (80)
+      @(negedge vif.clk);
+
+    {vif.analog_dp, vif.analog_dm} = 2'b00;
+
+    guard = 0;
+
+    while (vif.chirp_k_en !== 1'b1 &&
+           guard < 480 * 20) begin
+      @(negedge vif.clk);
+      guard++;
+    end
+
+    if (vif.chirp_k_en !== 1'b1) begin
+      `uvm_fatal(
+        "BAD_CHIRP_START",
+        "Device Chirp K did not start"
+      )
+    end
+
+    guard = 0;
+
+    while (vif.chirp_k_en === 1'b1 &&
+           guard < 480 * 1500) begin
+      @(negedge vif.clk);
+      guard++;
+    end
+
+    if (vif.chirp_k_en !== 1'b0) begin
+      `uvm_fatal(
+        "BAD_CHIRP_END",
+        "Device Chirp K did not stop"
+      )
+    end
+
+    {vif.analog_dp, vif.analog_dm} = 2'b00;
+
+    repeat (480 * 5)
+      @(negedge vif.clk);
+
+    count = (kind == 0) ? 3 :
+            (kind == 1) ? 4 :
+                          6;
+
+    for (int i = 0; i < count; i++) begin
+
+      if (kind == 1) begin
+        {vif.analog_dp, vif.analog_dm} =
+          (i % 2 == 0) ? 2'b10 : 2'b01;
+      end else begin
+        {vif.analog_dp, vif.analog_dm} =
+          (i % 2 == 0) ? 2'b01 : 2'b10;
+      end
+
+      if (kind == 2)
+        repeat (480) @(negedge vif.clk);
+      else
+        repeat (480 * 40) @(negedge vif.clk);
+
+      if (vif.phy_speed === HS ||
+          vif.hs_term_en === 1'b1) begin
+
+        `uvm_error(
+          "BAD_CHIRP_ACCEPT",
+          $sformatf(
+            "Invalid hub chirp sequence %0d caused HS entry",
+            kind
+          )
+        )
+
+      end
+
+    end
+
+    {vif.analog_dp, vif.analog_dm} = 2'b10;
+
+    repeat (480 * 2100)
+      @(negedge vif.clk);
+
+    if (vif.phy_speed !== FS ||
+        vif.pu_en !== 1'b1 ||
+        vif.hs_term_en !== 1'b0) begin
+
+      `uvm_error(
+        "BAD_CHIRP_FALLBACK",
+        $sformatf(
+          "Invalid chirp sequence %0d did not result in FS fallback",
+          kind
+        )
+      )
+
+    end
+
+    vif.diag_mode = 0;
+    env.sie.mon.fault_mode = 0;
+
+  endtask
+
+
+  task run_phase(uvm_phase phase);
+
+    int guard;
+
+    realtime start_k;
+    realtime end_k;
+    realtime clk_start;
+    realtime clk_period_ns;
+    realtime chirp_duration_us;
+
+    phase.raise_objection(this);
+
+    initialize();
+
+    if (vif.speed == HS) begin
+
+      if (vif.phy_speed !== HS ||
+          vif.pu_en !== 1'b0 ||
+          vif.hs_term_en !== 1'b1) begin
+
+        `uvm_error(
+          "ATTACH_HS",
+          "Successful initialization did not enter HS"
+        )
+
+      end
+
+    end else begin
+
+      if (vif.phy_speed !== vif.speed ||
+          vif.pu_en !== 1'b1 ||
+          vif.hs_term_en !== 1'b0) begin
+
+        `uvm_error(
+          "ATTACH_FSLS",
+          "LS/FS attach state or operating speed is incorrect"
+        )
+
+      end
+
+    end
+
+    send_rx(packet(8'h35, 3));
+    send_tx(packet(8'h69, 3));
+
+    // LS/FS bus reset.
+
+    if (vif.speed != HS) begin
+
+      @(negedge vif.clk);
+
+      {vif.analog_dp, vif.analog_dm} = 2'b00;
+
+      repeat (480 * 5)
+        @(negedge vif.clk);
+
+      if (vif.rx_bus_reset !== 1'b1 ||
+          vif.chirp_k_en !== 1'b0) begin
+
+        `uvm_error(
+          "FSLS_BUS_RESET",
+          "Expected LS/FS bus reset without HS chirp"
+        )
+
+      end
+
+      {vif.analog_dp, vif.analog_dm} =
+        usb_model::symbol(vif.speed, 1);
+
+      repeat (480 * 5)
+        @(negedge vif.clk);
+
+      if (vif.rx_bus_reset !== 1'b0 ||
+          vif.phy_speed !== vif.speed) begin
+
+        `uvm_error(
+          "FSLS_RESET_RELEASE",
+          "Bus reset did not clear or operating speed changed"
+        )
+
+      end
+
+      send_rx(packet(8'h96, 3));
+
+    end
+
+    // HS chirp timing and no-response fallback.
+
+    if (vif.speed == HS) begin
+
+      vif.diag_mode = 1;
+      env.sie.mon.fault_mode = 1;
+
+      @(negedge vif.clk);
+
+      vif.rst_n      = 0;
+      vif.connect_en = 0;
+      vif.hs_squelch = 1;
+
+      {vif.analog_dp, vif.analog_dm} = 2'b10;
+
+      repeat (24)
+        @(negedge vif.clk);
+
+      vif.rst_n      = 1;
+      vif.connect_en = 1;
+
+      repeat (80)
+        @(negedge vif.clk);
+
+      if (vif.phy_speed !== FS ||
+          vif.pu_en !== 1'b1 ||
+          vif.hs_term_en !== 1'b0) begin
+
+        `uvm_error(
+          "ATTACH_HS_CAP",
+          "HS-capable device did not initially attach at FS"
+        )
+
+      end
+
+      {vif.analog_dp, vif.analog_dm} = 2'b00;
+
+      guard = 0;
+
+      while (vif.chirp_k_en !== 1'b1 &&
+             guard < 480 * 20) begin
+        @(negedge vif.clk);
+        guard++;
+      end
+
+      if (vif.chirp_k_en !== 1'b1) begin
+        `uvm_fatal(
+          "CHIRP_START",
+          "Device Chirp K did not start after reset"
+        )
+      end
+
+      start_k = $realtime;
+      guard = 0;
+
+      while (vif.chirp_k_en === 1'b1 &&
+             guard < 480 * 1500) begin
+        @(negedge vif.clk);
+        guard++;
+      end
+
+      end_k = $realtime;
+
+      if (vif.chirp_k_en !== 1'b0) begin
+        `uvm_fatal(
+          "CHIRP_END",
+          "Device Chirp K did not stop"
+        )
+      end
+
+      chirp_duration_us = (end_k - start_k) / 1us;
+
+      @(negedge vif.clk);
+      clk_start = $realtime;
+
+      @(negedge vif.clk);
+      clk_period_ns = ($realtime - clk_start) / 1ns;
+
+      `uvm_info(
+        "CHIRP_DIAG",
+        $sformatf(
+          "PHY clock period=%0.6f ns, chirp duration=%0.3f us, chirp clock count=%0d",
+          clk_period_ns,
+          chirp_duration_us,
+          guard
+        ),
+        UVM_LOW
+      )
+
+      if (clk_period_ns < 2.073 ||
+          clk_period_ns > 2.093) begin
+
+        `uvm_error(
+          "PHY_CLOCK",
+          $sformatf(
+            "Expected approximately 2.083 ns PHY clock period; measured %0.6f ns",
+            clk_period_ns
+          )
+        )
+
+      end
+
+      if (chirp_duration_us < 1000.0 ||
+          chirp_duration_us > 1300.0) begin
+
+        `uvm_error(
+          "CHIRP_DURATION",
+          $sformatf(
+            "Device K duration=%0.3f us; expected 1000 to 1300 us for this test",
+            chirp_duration_us
+          )
+        )
+
+      end
+
+      {vif.analog_dp, vif.analog_dm} = 2'b10;
+
+      repeat (480 * 2100)
+        @(negedge vif.clk);
+
+      if (vif.phy_speed !== FS ||
+          vif.hs_term_en !== 1'b0 ||
+          vif.pu_en !== 1'b1) begin
+
+        `uvm_error(
+          "CHIRP_FALLBACK",
+          "No-response chirp did not return to FS"
+        )
+
+      end
+
+      vif.diag_mode = 0;
+      env.sie.mon.fault_mode = 0;
+
+      bad_hub_chirp(0);
+      bad_hub_chirp(1);
+      bad_hub_chirp(2);
+
+    end
+
+    @(negedge vif.clk);
+
+    vif.connect_en = 0;
+
+    repeat (20)
+      @(negedge vif.clk);
+
+    if (vif.pu_en !== 1'b0 ||
+        vif.hs_term_en !== 1'b0) begin
+
+      `uvm_error(
+        "DETACH",
+        "Pull-up or HS termination was not released on disconnect"
+      )
+
+    end
+
+    phase.drop_objection(this);
+
+  endtask
+
+endclass
+
+
+// ============================================================
+// Suspend, host resume and remote wakeup
+// ============================================================
+
+class usb_phy_suspend_resume_wakeup_test extends usb_base_test;
+
+  `uvm_component_utils(usb_phy_suspend_resume_wakeup_test)
+
+  function new(string n, uvm_component p);
+    super.new(n, p);
+  endfunction
+
+
+  task wait_suspend();
+
+    int guard;
+
+    if (vif.speed == HS) begin
+
+      vif.hs_squelch = 1;
+      {vif.analog_dp, vif.analog_dm} = 2'b00;
+
+      guard = 0;
+
+      while (vif.hs_term_en === 1'b1 &&
+             guard < 480 * 3200) begin
+        @(negedge vif.clk);
+        guard++;
+      end
+
+      if (vif.hs_term_en !== 1'b0) begin
+        `uvm_fatal(
+          "HS_REVERT",
+          "HS did not revert after the expected idle interval"
+        )
+      end
+
+      {vif.analog_dp, vif.analog_dm} = 2'b10;
+
+    end
+
+    guard = 0;
+
+    while (vif.suspended !== 1'b1 &&
+           guard < 480 * 3300) begin
+      @(negedge vif.clk);
+      guard++;
+    end
+
+    if (vif.suspended !== 1'b1) begin
+      `uvm_fatal(
+        "SUSPEND",
+        "Suspend did not assert within the test timeout"
+      )
+    end
+
+  endtask
+
+
+  task hold_resume_se0_and_check_hs(string scenario);
+
+    realtime se0_start;
+    realtime hs_seen_time;
+    realtime elapsed_ns;
+
+    bit hs_seen;
+
+    se0_start    = $realtime;
+    hs_seen_time = 0.0;
+    elapsed_ns   = 0.0;
+    hs_seen      = 0;
+
+    if (vif.speed == HS) begin
+
+      if (vif.hs_term_en !== 1'b0)
+        `uvm_error(
+          "HS_RESUME_START",
+          $sformatf(
+            "%s: expected HS termination disabled at K-to-SE0; hs_term_en=%b",
+            scenario,
+            vif.hs_term_en
+          )
+        )
+
+      if (vif.pu_en !== 1'b1)
+        `uvm_error(
+          "HS_RESUME_PULLUP_START",
+          $sformatf(
+            "%s: expected FS pull-up enabled at K-to-SE0; pu_en=%b",
+            scenario,
+            vif.pu_en
+          )
+        )
+
+    end
+
+    for (int cycle = 1; cycle <= 640; cycle++) begin
+
+      @(negedge vif.clk);
+
+      if (vif.speed == HS &&
+          !hs_seen &&
+          vif.hs_term_en === 1'b1) begin
+
+        hs_seen      = 1;
+        hs_seen_time = $realtime;
+        elapsed_ns   = (hs_seen_time - se0_start) / 1ns;
+
+        `uvm_info(
+          "HS_RESUME_TIMING",
+          $sformatf(
+            "%s: hs_term_en observed after %0.6f ns at PHY clock %0d",
+            scenario,
+            elapsed_ns,
+            cycle
+          ),
+          UVM_LOW
+        )
+
+      end
+
+    end
+
+    if (vif.speed == HS) begin
+
+      if (!hs_seen)
+        `uvm_error(
+          "HS_RESUME_DEADLINE",
+          $sformatf(
+            "%s: hs_term_en not observed within 640 clocks",
+            scenario
+          )
+        )
+
+      else if (elapsed_ns > 1333.334)
+        `uvm_error(
+          "HS_RESUME_LATE",
+          $sformatf(
+            "%s: hs_term_en observed after %0.6f ns",
+            scenario,
+            elapsed_ns
+          )
+        )
+
+      else if (vif.hs_term_en !== 1'b1 ||
+               vif.pu_en !== 1'b0)
+        `uvm_error(
+          "HS_RESUME_UNSTABLE",
+          $sformatf(
+            "%s: expected hs_term_en=1 and pu_en=0; got %b %b",
+            scenario,
+            vif.hs_term_en,
+            vif.pu_en
+          )
+        )
+
+      else
+        `uvm_info(
+          "HS_RESUME_PASS",
+          $sformatf(
+            "%s: HS termination observed after %0.6f ns",
+            scenario,
+            elapsed_ns
+          ),
+          UVM_LOW
+        )
+
+    end
+
+  endtask
+
+
+  // ----------------------------------------------------------
+  // False resume and disconnect while suspended
+  // ----------------------------------------------------------
+
+  task check_false_resume_and_disconnect();
+
+    logic [1:0] j_state;
+    logic [1:0] k_state;
+
+    int guard;
+
+    j_state = (vif.speed == LS) ? 2'b01 : 2'b10;
+    k_state = (vif.speed == LS) ? 2'b10 : 2'b01;
+
+    `uvm_info(
+      "FALSE_RESUME",
+      $sformatf(
+        "Starting false-resume scenario at speed=%0d",
+        vif.speed
+      ),
+      UVM_LOW
+    )
+
+    wait_suspend();
+
+    if (vif.suspended !== 1'b1) begin
+      `uvm_fatal(
+        "FALSE_RESUME_SETUP",
+        "Device was not suspended before false-resume stimulus"
+      )
+    end
+
+    // Host drives K until the controller leaves suspend.
+
+    @(negedge vif.clk);
+
+    {vif.analog_dp, vif.analog_dm} = k_state;
+
+    guard = 0;
+
+    while (vif.suspended !== 1'b0 &&
+           guard < 480 * 20) begin
+      @(negedge vif.clk);
+      guard++;
+    end
+
+    if (vif.suspended !== 1'b0) begin
+      `uvm_fatal(
+        "FALSE_RESUME_K",
+        "Qualified host K did not cause suspended to deassert"
+      )
+    end
+
+    `uvm_info(
+      "FALSE_RESUME_K",
+      "Qualified host K detected; suspended deasserted",
+      UVM_LOW
+    )
+
+    // Return to J without driving resume-ending SE0.
+
+    @(negedge vif.clk);
+
+    {vif.analog_dp, vif.analog_dm} = j_state;
+
+    guard = 0;
+
+    while (vif.suspended !== 1'b1 &&
+           guard < 480 * 20) begin
+      @(negedge vif.clk);
+      guard++;
+    end
+
+    if (vif.suspended !== 1'b1) begin
+
+      `uvm_error(
+        "FALSE_RESUME_RETURN",
+        "Device did not return to suspend after K returned to J"
+      )
+
+    end else begin
+
+      `uvm_info(
+        "FALSE_RESUME_PASS",
+        "Device returned to suspend after false resume",
+        UVM_LOW
+      )
+
+    end
+
+    if (vif.resume_k_en !== 1'b0) begin
+
+      `uvm_error(
+        "FALSE_RESUME_DEVICE_DRIVE",
+        "Device unexpectedly asserted resume_k_en"
+      )
+
+    end
+
+    // Disconnect while suspended.
+
+    @(negedge vif.clk);
+    vif.connect_en = 1'b0;
+
+    repeat (40)
+      @(negedge vif.clk);
+
+    if (vif.pu_en !== 1'b0 ||
+        vif.hs_term_en !== 1'b0 ||
+        vif.chirp_k_en !== 1'b0 ||
+        vif.resume_k_en !== 1'b0) begin
+
+      `uvm_error(
+        "SUSPEND_DISCONNECT",
+        $sformatf(
+          "Controls not released: pu_en=%b hs_term_en=%b chirp_k_en=%b resume_k_en=%b",
+          vif.pu_en,
+          vif.hs_term_en,
+          vif.chirp_k_en,
+          vif.resume_k_en
+        )
+      )
+
+    end else begin
+
+      `uvm_info(
+        "SUSPEND_DISCONNECT_PASS",
+        "PHY control outputs released after disconnect",
+        UVM_LOW
+      )
+
+    end
+
+    // Reinitialize the same speed. For HS, configure_speed()
+    // performs the existing reset/chirp initialization.
+
+    configure_speed(speed_arg);
+
+    // Confirm clean RX operation after reconnect.
+
+    send_rx(packet(8'h96, 3));
+
+  endtask
+
+
+  task run_phase(uvm_phase phase);
+
+    int guard;
+    int rwu_phase_cycles;
+
+    realtime idle_start;
+    realtime k_start;
+    realtime k_stop;
+
+    logic [1:0] j;
+    logic [1:0] k;
+
+    phase.raise_objection(this);
+
+    rwu_phase_cycles = 0;
+
+    if ($value$plusargs("RWU_PHASE=%d", rwu_phase_cycles)) begin
+
+      if (rwu_phase_cycles < 0 ||
+          rwu_phase_cycles > 479)
+        `uvm_fatal(
+          "RWU_PHASE",
+          $sformatf(
+            "RWU_PHASE must be 0..479, got %0d",
+            rwu_phase_cycles
+          )
+        )
+
+    end
+
+    `uvm_info(
+      "RWU_PHASE",
+      $sformatf(
+        "Last-activity offset: %0d PHY clocks",
+        rwu_phase_cycles
+      ),
+      UVM_LOW
+    )
+
+    initialize();
+
+    j = (vif.speed == LS) ? 2'b01 : 2'b10;
+    k = (vif.speed == LS) ? 2'b10 : 2'b01;
+
+    // --------------------------------------------------------
+    // Host-initiated resume
+    // --------------------------------------------------------
+
+    wait_suspend();
+
+    @(negedge vif.clk);
+
+    {vif.analog_dp, vif.analog_dm} = k;
+
+    guard = 0;
+
+    while (vif.suspended !== 1'b0 &&
+           guard < 480 * 20) begin
+      @(negedge vif.clk);
+      guard++;
+    end
+
+    if (vif.suspended !== 1'b0) begin
+      `uvm_fatal(
+        "HOST_RESUME",
+        "Host K did not wake the device"
+      )
+    end
+
+    repeat (480 * 20000)
+      @(negedge vif.clk);
+
+    {vif.analog_dp, vif.analog_dm} = 2'b00;
+
+    hold_resume_se0_and_check_hs("Host resume");
+
+    if (vif.speed == HS) begin
+      {vif.analog_dp, vif.analog_dm} = 2'b00;
+      vif.hs_squelch = 1;
+    end else begin
+      {vif.analog_dp, vif.analog_dm} = j;
+    end
+
+    repeat (100)
+      @(negedge vif.clk);
+
+    if (vif.phy_speed !== vif.speed) begin
+
+      `uvm_error(
+        "RESUME_SPEED",
+        "Previous operating speed was not restored after resume"
+      )
+
+    end
+
+    send_rx(packet(8'h5a, 3));
+
+    // --------------------------------------------------------
+    // Remote wakeup
+    // --------------------------------------------------------
+
+    repeat (rwu_phase_cycles)
+      @(negedge vif.clk);
+
+    @(negedge vif.clk);
+
+    if (vif.speed == HS)
+      vif.hs_squelch = 0;
+    else
+      {vif.analog_dp, vif.analog_dm} = k;
+
+    repeat (16)
+      @(negedge vif.clk);
+
+    if (vif.speed == HS)
+      vif.hs_squelch = 1;
+    else
+      {vif.analog_dp, vif.analog_dm} = j;
+
+    idle_start = $realtime;
+
+    wait_suspend();
+
+    @(negedge vif.clk);
+    vif.wakeup_req = 1;
+
+    @(negedge vif.clk);
+    vif.wakeup_req = 0;
+
+    guard = 0;
+
+    while (vif.resume_k_en !== 1'b1 &&
+           guard < 480 * 6000) begin
+      @(negedge vif.clk);
+      guard++;
+    end
+
+    if (vif.resume_k_en !== 1'b1) begin
+      `uvm_fatal(
+        "RWU_START",
+        "Remote-wakeup K did not start"
+      )
+    end
+
+    k_start = $realtime;
+
+    vif.diag_mode = 1;
+
+    // Existing strict 5 ms minimum check.
+    // Constants rely on the existing 1 ps package time unit.
+
+    if (k_start - idle_start < 5_000_000_000.0) begin
+
+      `uvm_error(
+        "RWU_EARLY",
+        $sformatf(
+          "Device K began %0.6f ms after driven idle boundary; minimum is 5 ms",
+          (k_start - idle_start) / 1_000_000_000.0
+        )
+      )
+
+    end
+
+    if (vif.tx_valid !== 1'b1 ||
+        {vif.dp, vif.dm} !== k) begin
+
+      `uvm_error(
+        "RWU_DRIVE",
+        "Expected the device to drive resume K"
+      )
+
+    end
+
+    {vif.analog_dp, vif.analog_dm} = k;
+
+    guard = 0;
+
+    while (vif.resume_k_en === 1'b1 &&
+           guard < 480 * 16000) begin
+      @(negedge vif.clk);
+      guard++;
+    end
+
+    k_stop = $realtime;
+
+    if (vif.resume_k_en !== 1'b0) begin
+      `uvm_fatal(
+        "RWU_END",
+        "Remote-wakeup K did not end"
+      )
+    end
+
+    if (k_stop - k_start < 1_000_000_000.0 ||
+        k_stop - k_start > 15_000_000_000.0) begin
+
+      `uvm_error(
+        "RWU_WIDTH",
+        $sformatf(
+          "Remote-wakeup K duration %0.3f ms",
+          (k_stop - k_start) / 1_000_000_000.0
+        )
+      )
+
+    end
+
+    `uvm_info(
+      "RWU_TIMING",
+      $sformatf(
+        "Idle boundary to device K: %0.6f ms; K width: %0.3f ms",
+        (k_start - idle_start) / 1_000_000_000.0,
+        (k_stop - k_start) / 1_000_000_000.0
+      ),
+      UVM_LOW
+    )
+
+    // Model host takeover and continued resume.
+
+    repeat (480 * 20000)
+      @(negedge vif.clk);
+
+    {vif.analog_dp, vif.analog_dm} = 2'b00;
+
+    hold_resume_se0_and_check_hs("Remote wakeup resume");
+
+    if (vif.speed == HS)
+      {vif.analog_dp, vif.analog_dm} = 2'b00;
+    else
+      {vif.analog_dp, vif.analog_dm} = j;
+
+    repeat (100)
+      @(negedge vif.clk);
+
+    vif.diag_mode = 0;
+
+    if (vif.phy_speed !== vif.speed) begin
+
+      `uvm_error(
+        "RWU_SPEED",
+        "Operating speed was not restored after remote wakeup"
+      )
+
+    end
+
+    send_rx(packet(8'hc3, 3));
+
+    // Added scenario.
+
+    check_false_resume_and_disconnect();
+
+    phase.drop_objection(this);
+
+  endtask
+
+endclass
+
+
+// ============================================================
+// HS test modes
+// ============================================================
+
+class usb_phy_hs_test_modes_test extends usb_base_test;
+
+  `uvm_component_utils(usb_phy_hs_test_modes_test)
+
+  function new(string n, uvm_component p);
+    super.new(n, p);
+  endfunction
+
+
+  // Reset before changing an active standard test mode. configure_speed()
+  // deasserts test_mode_active while reset is asserted and renegotiates HS.
+  task reset_for_test_mode();
+    configure_speed(2);
+    if (vif.phy_speed !== HS || vif.test_mode_active !== 1'b0)
+      `uvm_fatal("TESTMODE_RESET", "HS reinitialization did not complete")
+  endtask
+
+  task check_inactive_and_unsupported();
+    byte unsigned invalid_sel[8];
+    usb_packet p;
+    int tx_before;
+    invalid_sel[0]=8'h00; invalid_sel[1]=8'h05;
+    invalid_sel[2]=8'h06; invalid_sel[3]=8'h09;
+    invalid_sel[4]=8'h0c; invalid_sel[5]=8'hc1;
+    invalid_sel[6]=8'hfc; invalid_sel[7]=8'hff;
+    // A valid selector must do nothing while its valid input is low.
+    for(int mode=1;mode<=4;mode++) begin
+      @(negedge vif.clk);
+      vif.test_mode_active=1'b0; vif.test_sel=mode;
+      repeat(80) @(negedge vif.clk);
+      if(vif.tx_valid !== 1'b0 || vif.phy_speed !== HS || vif.suspended !== 1'b0)
+        `uvm_error("TESTMODE_INACTIVE",$sformatf("selector=%02x valid=0 changed normal idle state",vif.test_sel))
+      tx_before=env.scb.tx_observed.size();
+      p=packet(8'h35,3); p.speed=HS; send_tx(p);
+      if(env.scb.tx_observed.size()!=tx_before+1)
+        `uvm_error("TESTMODE_INACTIVE_TX",$sformatf("selector=%02x expected one normal TX frame",vif.test_sel))
+      `uvm_info("TESTMODE_INACTIVE",$sformatf("selector=%02x valid=0: normal TX checked",vif.test_sel),UVM_LOW)
+    end
+
+    // Reset between requests so the valid input is never dropped to exit
+    // what might have become a test mode because of an incorrect decode.
+    foreach(invalid_sel[i]) begin
+      reset_for_test_mode();
+      @(negedge vif.clk);
+      vif.test_sel=invalid_sel[i]; vif.test_mode_active=1'b1;
+      repeat(80) @(negedge vif.clk);
+      if(vif.tx_valid !== 1'b0 || vif.phy_speed !== HS || vif.suspended !== 1'b0)
+        `uvm_error("TESTMODE_RESERVED",$sformatf("unsupported selector=%02x changed normal idle state",invalid_sel[i]))
+      tx_before=env.scb.tx_observed.size();
+      p=packet(8'h5a,3); p.speed=HS; send_tx(p);
+      if(env.scb.tx_observed.size()!=tx_before+1)
+        `uvm_error("TESTMODE_RESERVED_TX",$sformatf("unsupported selector=%02x expected one normal TX frame",invalid_sel[i]))
+      `uvm_info("TESTMODE_RESERVED",$sformatf("unsupported selector=%02x: normal TX checked",invalid_sel[i]),UVM_LOW)
+    end
+    reset_for_test_mode();
+  endtask
+
+
+  task run_phase(uvm_phase phase);
+
+    usb_wire_frame f;
+
+    byte unsigned decoded[$];
+    byte unsigned expected[$];
+
+    string err;
+
+    int guard;
+
+    longint end_cycle;
+    longint next_start;
+    longint cycle;
+    bit hold_bad;
+
+    phase.raise_objection(this);
+
+    initialize();
+
+    if (vif.speed != HS) begin
+      `uvm_fatal(
+        "TESTMODE_SPEED",
+        "Run this test with USB_SPEED=2"
+      )
+    end
+
+    check_inactive_and_unsupported();
+    vif.diag_mode = 1;
+
+    // Test_J and Test_K. Each mode is entered after reset.
+
+    for (int mode = 1; mode <= 2; mode++) begin
+
+      if(mode != 1) begin
+        reset_for_test_mode();
+        vif.diag_mode = 1;
+      end
+      @(negedge vif.clk);
+      vif.test_sel = mode;
+      vif.test_mode_active = 1'b1;
+
+      repeat (60)
+        @(negedge vif.clk);
+
+      repeat (100) begin
+
+        @(negedge vif.clk);
+
+        if (
+          vif.tx_valid !== 1'b1 ||
+          {vif.dp, vif.dm} !==
+            ((mode == 1) ? 2'b10 : 2'b01) ||
+          vif.sie_ready !== 1'b0
+        ) begin
+
+          `uvm_error(
+            "TEST_JK",
+            $sformatf(
+              "Incorrect Test_J/Test_K behavior for mode %0d",
+              mode
+            )
+          )
+
+        end
+
+      end
+
+      // Long enough to expose an incorrect HS idle/revert or bus_idle.
+      hold_bad=0;
+      if(mode==1) begin
+        repeat(480*5100) begin
+          @(negedge vif.clk);
+          if(vif.bus_idle !== 1'b0 || vif.suspended !== 1'b0 ||
+             vif.phy_speed !== HS || vif.tx_valid !== 1'b1 ||
+             {vif.dp,vif.dm} !== 2'b10) hold_bad=1;
+        end
+        if(hold_bad)
+          `uvm_error("TESTMODE_HOLD","Test_J, HS state or bus_idle was incorrect during 5.1 ms hold")
+        `uvm_info("TESTMODE_HOLD",$sformatf("Test_J held for 5.1 ms; violation=%0b",hold_bad),UVM_LOW)
+      end
+    end
+
+    reset_for_test_mode();
+    vif.diag_mode = 1;
+
+    // Test_SE0_NAK: PHY receive portion.
+
+    @(negedge vif.clk);
+    vif.test_sel = 8'h03;
+    vif.test_mode_active = 1'b1;
+
+    repeat (80)
+      @(negedge vif.clk);
+
+    if (vif.tx_valid !== 1'b0 ||
+        vif.suspended !== 1'b0) begin
+
+      `uvm_error(
+        "TEST_NAK",
+        "PHY was not in the expected HS receive/idle state"
+      )
+
+    end
+
+    vif.diag_mode = 0;
+
+    send_rx(packet(8'h69, 3));
+
+    reset_for_test_mode();
+    vif.diag_mode = 1;
+
+    // Test_Packet.
+
+    @(negedge vif.clk);
+    vif.test_sel = 8'h04;
+    vif.test_mode_active = 1'b1;
+
+    expected.push_back(8'hc3);
+
+    repeat (9)
+      expected.push_back(8'h00);
+
+    repeat (8)
+      expected.push_back(8'haa);
+
+    repeat (8)
+      expected.push_back(8'hee);
+
+    expected.push_back(8'hfe);
+
+    repeat (11)
+      expected.push_back(8'hff);
+
+    expected.push_back(8'h7f);
+    expected.push_back(8'hbf);
+    expected.push_back(8'hdf);
+    expected.push_back(8'hef);
+    expected.push_back(8'hf7);
+    expected.push_back(8'hfb);
+    expected.push_back(8'hfd);
+
+    expected.push_back(8'hfc);
+    expected.push_back(8'h7e);
+    expected.push_back(8'hbf);
+    expected.push_back(8'hdf);
+    expected.push_back(8'hef);
+    expected.push_back(8'hf7);
+    expected.push_back(8'hfb);
+    expected.push_back(8'hfd);
+    expected.push_back(8'h7e);
+
+    expected.push_back(8'hb6);
+    expected.push_back(8'hce);
+
+    f = usb_wire_frame::type_id::create(
+      "test_packet_frame"
+    );
+
+    f.speed = HS;
+
+    guard = 0;
+
+    while (vif.tx_valid !== 1'b1 &&
+           guard < 10000) begin
+      @(negedge vif.clk);
+      guard++;
+    end
+
+    if (vif.tx_valid !== 1'b1) begin
+      `uvm_fatal(
+        "TEST_PKT",
+        "Test_Packet did not start"
+      )
+    end
+
+    guard = 0;
+    cycle = 0;
+
+    while (vif.tx_valid === 1'b1 &&
+           guard < 10000) begin
+
+      f.samples.push_back({vif.dp, vif.dm});
+
+      @(negedge vif.clk);
+
+      guard++;
+      cycle++;
+
+    end
+
+    if (vif.tx_valid !== 1'b0) begin
+      `uvm_fatal(
+        "TEST_PKT",
+        "First Test_Packet did not finish"
+      )
+    end
+
+    err = usb_wire_decoder::decode(
+      f,
+      0,
+      decoded
+    );
+
+    if (err != "") begin
+      `uvm_error(
+        "TEST_PKT_DECODE",
+        err
+      )
+    end
+
+    if (decoded.size() != expected.size()) begin
+
+      `uvm_error(
+        "TEST_PKT_COUNT",
+        $sformatf(
+          "Decoded %0d bytes; expected %0d",
+          decoded.size(),
+          expected.size()
+        )
+      )
+
+    end else begin
+
+      foreach (expected[i]) begin
+
+        if (decoded[i] !== expected[i]) begin
+
+          `uvm_error(
+            "TEST_PKT_DATA",
+            $sformatf(
+              "Byte %0d expected=%02x actual=%02x",
+              i,
+              expected[i],
+              decoded[i]
+            )
+          )
+
+        end
+
+      end
+
+    end
+
+    end_cycle = vif.cycle_count;
+
+    guard = 0;
+
+    while (vif.tx_valid !== 1'b1 &&
+           guard < 10000) begin
+      @(negedge vif.clk);
+      guard++;
+    end
+
+    next_start = vif.cycle_count;
+
+    if (vif.tx_valid !== 1'b1 ||
+        next_start - end_cycle < 88) begin
+
+      `uvm_error(
+        "TEST_PKT_GAP",
+        $sformatf(
+          "Test_Packet repeat gap=%0d PHY clocks",
+          next_start - end_cycle
+        )
+      )
+
+    end
+
+    @(negedge vif.clk);
+
+    vif.rst_n      = 0;
+    vif.connect_en = 0;
+    vif.test_mode_active = 1'b0;
+    vif.test_sel   = 8'h00;
+
+    repeat (24)
+      @(negedge vif.clk);
+
+    vif.rst_n = 1;
+
+    phase.drop_objection(this);
+
+  endtask
+
+endclass
+
+
+// ============================================================
+// LS/FS receive stuffing-error drain test
+// ============================================================
+
+class usb_phy_control_rx_drain_test extends usb_fault_base;
+
+  `uvm_component_utils(usb_phy_control_rx_drain_test)
+
+  function new(string n, uvm_component p);
+    super.new(n, p);
+  endfunction
+
+
+  task run_phase(uvm_phase phase);
+
+    usb_packet p;
+
+    logic [1:0] bits[$];
+    logic [1:0] previous;
+    logic [1:0] j;
+
+    int ones;
+    int choice;
+    int cpb;
+    int guard;
+    int samples;
+
+    phase.raise_objection(this);
+
+    initialize();
+
+    if (vif.speed == HS) begin
+      `uvm_fatal(
+        "DRAIN_SCOPE",
+        "Run this test at LS or FS; HS EOP-like behavior differs"
+      )
+    end
+
+    p = packet(8'hff, 16);
+
+    usb_model::encode(p, bits);
+
+    previous = bits[7];
+    ones     = 1;
+    choice   = -1;
+
+    for (int i = 8; i < bits.size() - 3; i++) begin
+
+      if (ones == 6) begin
+        choice = i;
+        break;
+      end
+
+      if (bits[i] === previous)
+        ones++;
+      else
+        ones = 0;
+
+      previous = bits[i];
+
+    end
+
+    if (choice < 0) begin
+      `uvm_fatal(
+        "DRAIN_SETUP",
+        "No stuffed transition was found"
+      )
+    end
+
+    if (bits[choice] === bits[choice - 1]) begin
+      `uvm_fatal(
+        "DRAIN_SETUP",
+        "Expected stuffed transition is missing in the source packet"
+      )
+    end
+
+    bits[choice] = bits[choice - 1];
+
+    while (bits.size() > choice + 1)
+      void'(bits.pop_back());
+
+    cpb = usb_model::clocks_per_bit(vif.speed);
+
+    j = usb_model::symbol(vif.speed, 1);
+
+    env.sie.mon.clear_fault_observation();
+    env.sie.mon.fault_mode = 1;
+
+    foreach (bits[i]) begin
+
+      @(negedge vif.clk);
+
+      {vif.analog_dp, vif.analog_dm} = bits[i];
+
+      repeat (cpb - 1)
+        @(negedge vif.clk);
+
+    end
+
+    @(negedge vif.clk);
+
+    {vif.analog_dp, vif.analog_dm} = bits[choice];
+
+    guard = 0;
+
+    while (vif.ctrl_drain !== 1'b1 &&
+           guard < cpb * 6 + 100) begin
+      @(negedge vif.clk);
+      guard++;
+    end
+
+    if (vif.ctrl_drain !== 1'b1) begin
+      `uvm_fatal(
+        "DRAIN_ENTRY",
+        "Stuffing violation did not enter drain"
+      )
+    end
+
+    if (vif.ctrl_sync_search_en !== 1'b0) begin
+      `uvm_error(
+        "DRAIN_SEARCH",
+        "SYNC search was enabled during drain"
+      )
+    end
+
+    if (bits[choice] === j) begin
+      `uvm_fatal(
+        "DRAIN_SETUP",
+        "Expected K before the idle-J sequence"
+      )
+    end
+
+    @(negedge vif.clk);
+
+    {vif.analog_dp, vif.analog_dm} = j;
+
+    guard   = 0;
+    samples = 0;
+
+    while (vif.ctrl_drain === 1'b1 &&
+           guard < cpb * 24) begin
+
+      @(posedge vif.clk);
+
+      if (vif.cdr_strobe === 1'b1 &&
+          vif.ctrl_line_j === 1'b1)
+        samples++;
+
+      #1fs;
+
+      if (samples < 16 &&
+          vif.ctrl_drain !== 1'b1) begin
+
+        `uvm_error(
+          "DRAIN_EARLY",
+          $sformatf(
+            "Drain cleared after %0d recovered J samples",
+            samples
+          )
+        )
+
+      end
+
+      guard++;
+
+    end
+
+    if (vif.ctrl_drain !== 1'b0) begin
+      `uvm_fatal(
+        "DRAIN_TIMEOUT",
+        "Drain did not clear after idle J"
+      )
+    end
+
+    if (samples != 16) begin
+
+      `uvm_error(
+        "DRAIN_BOUNDARY",
+        $sformatf(
+          "Expected 16 recovered J samples; observed %0d",
+          samples
+        )
+      )
+
+    end
+
+    repeat (4000)
+      @(negedge vif.clk);
+
+    if (!env.sie.mon.saw_stuff ||
+        !env.sie.mon.saw_error) begin
+
+      `uvm_error(
+        "DRAIN_STATUS",
+        "Missing rx_stuff_err or RxError at receive end"
+      )
+
+    end
+
+    env.sie.mon.fault_mode = 0;
+
+    clean_recovery();
+
+    phase.drop_objection(this);
+
+  endtask
+
+endclass
+// Digital bus_idle timing and activity checks. Run separately for LS, FS,
+// and HS capability; HS first negotiates through the normal chirp flow.
+class usb_phy_bus_idle_test extends usb_base_test;
+  `uvm_component_utils(usb_phy_bus_idle_test)
+
+  function new(string n, uvm_component p);
+    super.new(n,p);
+  endfunction
+
+  task run_phase(uvm_phase phase);
+    logic [1:0] j_state, k_state;
+    int reversion_clocks, idle_clocks, clear_clocks;
+    bit was_hs, early_idle;
+
+    phase.raise_objection(this);
+    initialize();
+    was_hs=(vif.speed==HS);
+    if(vif.phy_speed !== vif.speed)
+      `uvm_fatal("BUS_IDLE_SETUP",$sformatf("capability=%0d active=%0d",vif.speed,vif.phy_speed))
+    if(was_hs) begin
+      j_state=usb_model::symbol(FS,1);
+      k_state=usb_model::symbol(FS,0);
+    end else begin
+      j_state=usb_model::symbol(vif.speed,1);
+      k_state=usb_model::symbol(vif.speed,0);
+    end
+    vif.diag_mode=1;
+    env.sie.mon.fault_mode=1;
+    reversion_clocks=0; early_idle=0;
+
+    if(was_hs) begin
+      // Explicit HS activity clears the shared idle timer.
+      @(negedge vif.clk);
+      {vif.analog_dp,vif.analog_dm}=2'b00;
+      vif.hs_squelch=0;
+      repeat(32) @(negedge vif.clk);
+      if(vif.bus_idle !== 1'b0)
+        `uvm_error("BUS_IDLE_ACTIVITY","bus_idle not low with HS signal present")
+      vif.hs_squelch=1;
+      while(vif.hs_term_en === 1'b1 && reversion_clocks<480*3200) begin
+        @(negedge vif.clk); reversion_clocks++;
+        if(vif.bus_idle !== 1'b0) early_idle=1;
+      end
+      if(early_idle)
+        `uvm_error("BUS_IDLE_HS_EARLY","bus_idle was high or unknown during HS idle before reversion")
+      if(vif.hs_term_en !== 1'b0)
+        `uvm_fatal("BUS_IDLE_REVERT","HS termination failed to release")
+      if(reversion_clocks<480*3000 || reversion_clocks>480*3125)
+        `uvm_error("BUS_IDLE_REVERT_TIMING",$sformatf("HS reversion after %0d clocks",reversion_clocks))
+      // On HS revert present FS J to model the suspend branch. The shared
+      // idle timer restarts; measure 5 ms from this new J boundary.
+      {vif.analog_dp,vif.analog_dm}=j_state;
+    end else begin
+      // Qualified non-J activity clears the previous LS/FS idle count.
+      @(negedge vif.clk);
+      {vif.analog_dp,vif.analog_dm}=k_state;
+      repeat(480*4) @(negedge vif.clk);
+      if(vif.bus_idle !== 1'b0)
+        `uvm_error("BUS_IDLE_ACTIVITY","bus_idle not low after LS/FS bus activity")
+      {vif.analog_dp,vif.analog_dm}=j_state;
+    end
+
+    idle_clocks=0; early_idle=0;
+    while(vif.bus_idle !== 1'b1 && idle_clocks<480*5100) begin
+      @(negedge vif.clk); idle_clocks++;
+      if(vif.bus_idle === 1'b1 && idle_clocks<480*5000) early_idle=1;
+    end
+    if(vif.bus_idle !== 1'b1)
+      `uvm_fatal("BUS_IDLE_TIMEOUT",$sformatf("bus_idle did not assert within %0d clocks",idle_clocks))
+    if(early_idle || idle_clocks<480*5000)
+      `uvm_error("BUS_IDLE_EARLY",$sformatf("bus_idle asserted after %0d clocks; minimum is 5 ms",idle_clocks))
+    if(vif.suspended !== 1'b1)
+      `uvm_error("BUS_IDLE_SUSPEND","Expected suspend to have been reached during the idle interval")
+    `uvm_info("BUS_IDLE_ASSERT",$sformatf("capability=%0d HS_revert_clocks=%0d J_idle_clocks=%0d total_clocks=%0d suspended=%b",vif.speed,reversion_clocks,idle_clocks,reversion_clocks+idle_clocks,vif.suspended),UVM_LOW)
+
+    // A K transition marks new bus activity. Allow for synchronization and
+    // the SIE-enable registered output; do not require pin-level zero delay.
+    @(negedge vif.clk); {vif.analog_dp,vif.analog_dm}=k_state;
+    clear_clocks=0;
+    while(vif.bus_idle !== 1'b0 && clear_clocks<64) begin
+      @(negedge vif.clk); clear_clocks++;
+    end
+    if(vif.bus_idle !== 1'b0)
+      `uvm_error("BUS_IDLE_CLEAR",$sformatf("bus_idle did not clear within %0d clocks of activity",clear_clocks))
+    `uvm_info("BUS_IDLE_CLEAR",$sformatf("bus_idle cleared %0d clocks after K was driven",clear_clocks),UVM_LOW)
+
+    // Reset and disconnect must both leave the registered output low.
+    @(negedge vif.clk); vif.rst_n=0; vif.connect_en=0;
+    vif.test_mode_active=0; vif.test_sel=8'h00;
+    repeat(32) @(negedge vif.clk);
+    if(vif.bus_idle !== 1'b0)
+      `uvm_error("BUS_IDLE_RESET","bus_idle did not clear in reset")
+    vif.rst_n=1;
+    repeat(64) @(negedge vif.clk);
+    if(vif.bus_idle !== 1'b0)
+      `uvm_error("BUS_IDLE_DETACH","bus_idle did not stay low while disconnected")
+    `uvm_info("BUS_IDLE_RESULT",$sformatf("speed=%0d reversion_clocks=%0d J_idle_clocks=%0d clear_clocks=%0d",vif.speed,reversion_clocks,idle_clocks,clear_clocks),UVM_LOW)
+    phase.drop_objection(this);
+  endtask
+endclass
+// REQ-034: test-mode requests must be ignored outside HS operation.
+class usb_phy_testmode_control_corner_test extends usb_base_test;
+  `uvm_component_utils(usb_phy_testmode_control_corner_test)
+
+  function new(string n, uvm_component p);
+    super.new(n,p);
+  endfunction
+
+  task run_phase(uvm_phase phase);
+    logic [1:0] j_state, k_state;
+    bit early_idle, unexpected_tx, saw_suspend;
+    int selected_speed;
+    usb_packet p;
+
+    phase.raise_objection(this);
+    initialize();
+    selected_speed=int'(vif.speed);
+    if(vif.speed != LS && vif.speed != FS)
+      `uvm_fatal("TESTMODE_LSFS_SCOPE","Run with USB_SPEED=0 (LS) or USB_SPEED=1 (FS)")
+    j_state=usb_model::symbol(vif.speed,1);
+    k_state=usb_model::symbol(vif.speed,0);
+
+    for(int mode=1;mode<=4;mode++) begin
+      // Reset between requests so active and selector stay stable until reset.
+      if(mode>1) configure_speed(selected_speed);
+      @(negedge vif.clk);
+      vif.test_sel=mode;
+      vif.test_mode_active=1'b1;
+      repeat(80) @(negedge vif.clk);
+      if(vif.tx_valid !== 1'b0 || vif.phy_speed !== vif.speed || vif.hs_term_en !== 1'b0)
+        `uvm_error("TESTMODE_LSFS_IDLE",$sformatf("speed=%0d selector=%02x tx_valid=%b active=%0d hs_term=%b",vif.speed,vif.test_sel,vif.tx_valid,vif.phy_speed,vif.hs_term_en))
+
+      // A real packet must still be accepted and decoded by the scoreboard.
+      p=packet(8'h69,3); p.speed=vif.phy_speed; send_tx(p);
+      p=packet(8'h5a,3); p.speed=vif.phy_speed; send_rx(p);
+
+      // Create a fresh bus-activity boundary and maintain J for 5.1 ms.
+      // This checks that an ignored request does not inhibit suspend/idle.
+      vif.diag_mode=1; env.sie.mon.fault_mode=1;
+      @(negedge vif.clk); {vif.analog_dp,vif.analog_dm}=k_state;
+      repeat(480*4) @(negedge vif.clk);
+      {vif.analog_dp,vif.analog_dm}=j_state;
+      early_idle=0; unexpected_tx=0; saw_suspend=0;
+      for(int i=0;i<480*5100;i++) begin
+        @(negedge vif.clk);
+        if(i<480*5000 && vif.bus_idle === 1'b1) early_idle=1;
+        if(vif.tx_valid !== 1'b0) unexpected_tx=1;
+        if(vif.suspended === 1'b1) saw_suspend=1;
+      end
+      if(early_idle)
+        `uvm_error("TESTMODE_LSFS_EARLY_IDLE",$sformatf("speed=%0d selector=%02x bus_idle before 5 ms",vif.speed,vif.test_sel))
+      if(unexpected_tx)
+        `uvm_error("TESTMODE_LSFS_DRIVE",$sformatf("speed=%0d selector=%02x unexpectedly drove TX",vif.speed,vif.test_sel))
+      if(!saw_suspend || vif.suspended !== 1'b1 || vif.bus_idle !== 1'b1)
+        `uvm_error("TESTMODE_LSFS_INHIBIT",$sformatf("speed=%0d selector=%02x expected suspend=1 bus_idle=1; got suspend=%b bus_idle=%b",vif.speed,vif.test_sel,vif.suspended,vif.bus_idle))
+      `uvm_info("TESTMODE_LSFS_RESULT",$sformatf("speed=%0d selector=%02x suspended=%b bus_idle=%b tx_unexpected=%0b",vif.speed,vif.test_sel,vif.suspended,vif.bus_idle,unexpected_tx),UVM_LOW)
+    end
+    // End the final request under reset.
+    @(negedge vif.clk); vif.rst_n=0;
+    vif.test_mode_active=0; vif.test_sel=8'h00;
+    repeat(24) @(negedge vif.clk);
+    phase.drop_objection(this);
+  endtask
+endclass

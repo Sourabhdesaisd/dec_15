@@ -1,0 +1,102 @@
+
+#
+# Preferences
+#
+preferences set plugin-enable-svdatabrowser-new 1
+preferences set plugin-enable-groupscope 0
+preferences set plugin-enable-interleaveandcompare 0
+preferences set plugin-enable-waveformfrequencyplot 0
+
+#
+# Databases
+#
+database require wave -search {
+	./wave.shm/wave.trn
+	/scratch/login_users/train11/darshanr/USB_PHY_Xcelium_scoreboard_update/sim/wave.shm/wave.trn
+}
+
+#
+# Mnemonic Maps
+#
+mmap new  -reuse -name {Boolean as Logic} -radix %b -contents {{%c=FALSE -edgepriority 1 -shape low}
+{%c=TRUE -edgepriority 1 -shape high}}
+mmap new  -reuse -name {Example Map} -radix %x -contents {{%b=11???? -bgcolor orange -label REG:%x -linecolor yellow -shape bus}
+{%x=1F -bgcolor red -label ERROR -linecolor white -shape EVENT}
+{%x=2C -bgcolor red -label ERROR -linecolor white -shape EVENT}
+{%x=* -label %x -linecolor gray -shape bus}}
+
+#
+# Waveform windows
+#
+if {[catch {window new WaveWindow -name "Waveform 1" -geometry 1920x971+0+31}] != ""} {
+    window geometry "Waveform 1" 1920x971+0+31
+}
+window target "Waveform 1" on
+waveform using {Waveform 1}
+waveform sidebar select designbrowser
+waveform set \
+    -primarycursor TimeA \
+    -signalnames name \
+    -signalwidth 175 \
+    -units ns \
+    -valuewidth 75
+waveform baseline set -time 0
+
+set id [waveform add -signals  {
+	{wave::top_tb.vif.speed[1:0]}
+	} ]
+set id [waveform add -signals  {
+	{wave::top_tb.vif.phy_speed[1:0]}
+	} ]
+set id [waveform add -signals  {
+	wave::top_tb.vif.test_mode_active
+	} ]
+set id [waveform add -signals  {
+	{wave::top_tb.vif.test_sel[7:0]}
+	} ]
+set id [waveform add -signals  {
+	{wave::top_tb.dut.test_sel_eff[2:0]}
+	} ]
+set id [waveform add -signals  {
+	wave::top_tb.dut.u_spd.susp_inhibit
+	} ]
+set id [waveform add -signals  {
+	wave::top_tb.dut.u_spd.bus_act
+	} ]
+set id [waveform add -signals  {
+	{wave::top_tb.dut.u_spd.idle_us[13:0]}
+	} ]
+set id [waveform add -signals  {
+	wave::top_tb.dut.u_spd.bus_idle
+	} ]
+set id [waveform add -signals  {
+	wave::top_tb.dut.u_spd.suspended
+	} ]
+set id [waveform add -signals  {
+	wave::top_tb.vif.suspended
+	} ]
+set id [waveform add -signals  {
+	wave::top_tb.vif.bus_idle
+	} ]
+set id [waveform add -signals  {
+	wave::top_tb.vif.analog_dm
+	} ]
+set id [waveform add -signals  {
+	wave::top_tb.vif.analog_dp
+	} ]
+
+waveform xview limits 5248662.711842ns 5737668.55456ns
+
+#
+# Waveform Window Links
+#
+
+#
+# Console windows
+#
+console set -windowname Console
+window geometry Console 600x250+0+0
+
+#
+# Layout selection
+#
