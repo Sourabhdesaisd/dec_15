@@ -1529,16 +1529,20 @@ class usb_phy_hs_reset_chirp_gap_test extends usb_fault_base;
   // 2=six short states, 3=wrong order, 4=late valid sequence.
   task invalid_hub_case(int kind);
     int guard, k_cycles, nstates;
-    bit saw_bus_reset;
+    bit saw_bus_reset, bus_idle_bad;
     usb_packet p;
 
     `uvm_info("CHIRP_GAP_CASE",$sformatf("invalid hub case=%0d",kind),UVM_LOW)
+    bus_idle_bad=0;
     vif.diag_mode=1;
     env.sie.mon.fault_mode=1;
     @(negedge vif.clk);
     vif.rst_n=0; vif.connect_en=0; vif.hs_squelch=1;
     {vif.analog_dp,vif.analog_dm}=2'b10;
-    repeat(24) @(negedge vif.clk);
+    repeat(24) begin
+      @(negedge vif.clk);
+      if(vif.bus_idle !== 1'b0) bus_idle_bad=1;
+    end
     vif.rst_n=1; vif.connect_en=1;
     repeat(120) @(negedge vif.clk);
     if (vif.phy_speed !== FS || vif.pu_en !== 1'b1 || vif.hs_term_en !== 1'b0)
@@ -1553,11 +1557,13 @@ class usb_phy_hs_reset_chirp_gap_test extends usb_fault_base;
       if(vif.chirp_k_en === 1'b1)
         `uvm_error("CHIRP_GAP_EARLY","Device chirp started during the first 1 us of SE0")
       if(vif.rx_bus_reset === 1'b1) saw_bus_reset=1;
+      if(vif.bus_idle !== 1'b0) bus_idle_bad=1;
     end
     guard=0;
     while(vif.chirp_k_en !== 1'b1 && guard<480*20) begin
       @(negedge vif.clk); guard++;
       if(vif.rx_bus_reset === 1'b1) saw_bus_reset=1;
+      if(vif.bus_idle !== 1'b0) bus_idle_bad=1;
     end
     if(vif.chirp_k_en !== 1'b1)
       `uvm_fatal("CHIRP_GAP_START","Qualified SE0 did not start device chirp")
@@ -1566,6 +1572,7 @@ class usb_phy_hs_reset_chirp_gap_test extends usb_fault_base;
     while(vif.chirp_k_en === 1'b1 && k_cycles<480*7100) begin
       @(negedge vif.clk); k_cycles++;
       if(vif.rx_bus_reset === 1'b1) saw_bus_reset=1;
+      if(vif.bus_idle !== 1'b0) bus_idle_bad=1;
       // Allow registered outputs to settle at chirp entry.
       if(k_cycles>8 && vif.chirp_k_en === 1'b1 &&
          (vif.tx_valid !== 1'b1 || {vif.dp,vif.dm} !== 2'b01))
@@ -1580,7 +1587,10 @@ class usb_phy_hs_reset_chirp_gap_test extends usb_fault_base;
     `uvm_info("CHIRP_GAP_DEVICE",$sformatf("kind=%0d K clocks=%0d reset_seen=%0b",kind,k_cycles,saw_bus_reset),UVM_LOW)
 
     {vif.analog_dp,vif.analog_dm}=2'b00;
-    repeat(480*5) @(negedge vif.clk);
+    repeat(480*5) begin
+      @(negedge vif.clk);
+      if(vif.bus_idle !== 1'b0) bus_idle_bad=1;
+    end
     if(kind==4) begin
       // Wait until the device has timed out to FS, then drive a full
       // K-J-K-J-K-J sequence without applying a new USB reset.
@@ -1603,8 +1613,17 @@ class usb_phy_hs_reset_chirp_gap_test extends usb_fault_base;
       end else begin
         {vif.analog_dp,vif.analog_dm}=(i%2==0)?2'b01:2'b10;
       end
-      if(kind==2) repeat(480) @(negedge vif.clk);
-      else        repeat(480*40) @(negedge vif.clk);
+      if(kind==2) begin
+        repeat(480) begin
+          @(negedge vif.clk);
+          if(vif.rx_bus_reset === 1'b1 && vif.bus_idle !== 1'b0) bus_idle_bad=1;
+        end
+      end else begin
+        repeat(480*40) begin
+          @(negedge vif.clk);
+          if(vif.rx_bus_reset === 1'b1 && vif.bus_idle !== 1'b0) bus_idle_bad=1;
+        end
+      end
       if(vif.phy_speed === HS || vif.hs_term_en === 1'b1)
         `uvm_error("CHIRP_GAP_ACCEPT",$sformatf("Invalid sequence kind=%0d entered HS at state=%0d",kind,i))
     end
@@ -1615,6 +1634,9 @@ class usb_phy_hs_reset_chirp_gap_test extends usb_fault_base;
       `uvm_error("CHIRP_GAP_FALLBACK",$sformatf("kind=%0d speed=%0d pu=%b hs_term=%b",kind,vif.phy_speed,vif.pu_en,vif.hs_term_en))
     if(vif.rx_bus_reset !== 1'b0)
       `uvm_error("CHIRP_GAP_RESET_CLEAR","Bus reset remained asserted after fallback")
+    if(bus_idle_bad)
+      `uvm_error("BUS_IDLE_RESET_CHIRP",$sformatf("kind=%0d bus_idle was high or unknown during reset/chirp",kind))
+    `uvm_info("BUS_IDLE_RESET_CHIRP",$sformatf("kind=%0d bus_idle violation=%0b",kind,bus_idle_bad),UVM_LOW)
     vif.diag_mode=0;
     env.sie.mon.fault_mode=0;
     // The capability remains HS, but the actual fallback speed is FS.
