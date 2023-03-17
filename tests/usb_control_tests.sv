@@ -1328,6 +1328,163 @@ class usb_phy_hs_test_modes_test extends usb_base_test;
   endtask
 
 
+  // Exit each active test mode through reset, then score normal HS traffic.
+  task check_mode_reset_recovery(int mode);
+    usb_packet recovery_packet;
+    int tx_before, rx_before;
+    if(vif.test_mode_active !== 1'b1 || vif.test_sel !== mode)
+      `uvm_error("TESTMODE_RESET_SETUP",$sformatf("Expected active mode=%0d before reset; active=%b selector=%02x",mode,vif.test_mode_active,vif.test_sel))
+    // configure_speed asserts rst_n before it drops test_mode_active, then
+    // reconnects and negotiates HS through the normal chirp sequence.
+    reset_for_test_mode();
+    if(vif.test_mode_active !== 1'b0 || vif.test_sel !== 8'h00 ||
+       vif.phy_speed !== HS || vif.hs_term_en !== 1'b1 || vif.tx_valid !== 1'b0)
+      `uvm_error("TESTMODE_RESET_STATE",$sformatf("After reset: active=%b selector=%02x speed=%0d hs_term=%b tx_valid=%b",vif.test_mode_active,vif.test_sel,vif.phy_speed,vif.hs_term_en,vif.tx_valid))
+    tx_before=env.scb.tx_observed.size();
+    rx_before=env.scb.rx_observed.size();
+    recovery_packet=packet(8'h69,3); recovery_packet.speed=HS;
+    send_tx(recovery_packet);
+    recovery_packet=packet(8'h5a,3); recovery_packet.speed=HS;
+    send_rx(recovery_packet);
+    if(env.scb.tx_observed.size()!=tx_before+1 || env.scb.rx_observed.size()!=rx_before+1)
+      `uvm_error("TESTMODE_RESET_RECOVERY",$sformatf("mode=%0d expected one TX and RX; tx=%0d rx=%0d",mode,env.scb.tx_observed.size()-tx_before,env.scb.rx_observed.size()-rx_before))
+    `uvm_info("TESTMODE_RESET_RESULT",$sformatf("mode=%0d reset complete; normal TX=%0d RX=%0d",mode,env.scb.tx_observed.size()-tx_before,env.scb.rx_observed.size()-rx_before),UVM_LOW)
+  endtask
+
+
+  // Unsupported selectors with low bits 3 must not act as Test_SE0_NAK.
+  // Such an alias can be invisible to a short TX-only check, because the
+  // NAK mode does not itself drive a TX packet.
+  task check_invalid_nak_alias_idle();
+    byte unsigned selector[3];
+    int guard, idle_clocks;
+    bit bad_tx;
+    selector[0]=8'h0b; selector[1]=8'hc3; selector[2]=8'hfb;
+    foreach(selector[i]) begin
+      reset_for_test_mode();
+      vif.diag_mode=1; env.sie.mon.fault_mode=1;
+      @(negedge vif.clk);
+      vif.test_sel=selector[i]; vif.test_mode_active=1'b1;
+      {vif.analog_dp,vif.analog_dm}=2'b00;
+      vif.hs_squelch=0;
+      repeat(32) @(negedge vif.clk);
+      vif.hs_squelch=1;
+      guard=0; bad_tx=0;
+      while(vif.hs_term_en === 1'b1 && guard<480*3200) begin
+        @(negedge vif.clk); guard++;
+        if(vif.tx_valid !== 1'b0) bad_tx=1;
+      end
+      if(vif.hs_term_en !== 1'b0) begin
+        `uvm_error("TESTMODE_INVALID_NAK_REVERT",$sformatf("unsupported selector=%02x prevented HS idle reversion",selector[i]))
+      end else begin
+        if(guard<480*3000 || guard>480*3125)
+          `uvm_error("TESTMODE_INVALID_NAK_TIMING",$sformatf("selector=%02x HS reversion after %0d clocks",selector[i],guard))
+        // No valid test mode was entered. Withdraw the invalid request as
+        // soon as HS termination is released, before the FS idle checks.
+        vif.test_mode_active=1'b0;
+        {vif.analog_dp,vif.analog_dm}=2'b10;
+        idle_clocks=0;
+        while(vif.bus_idle !== 1'b1 && idle_clocks<480*5100) begin
+          @(negedge vif.clk); idle_clocks++;
+          if(vif.tx_valid !== 1'b0) bad_tx=1;
+        end
+        if(vif.bus_idle !== 1'b1 || idle_clocks<480*5000 || vif.suspended !== 1'b1)
+          `uvm_error("TESTMODE_INVALID_NAK_IDLE",$sformatf("selector=%02x J_idle_clocks=%0d bus_idle=%b suspended=%b",selector[i],idle_clocks,vif.bus_idle,vif.suspended))
+        `uvm_info("TESTMODE_INVALID_NAK_RESULT",$sformatf("selector=%02x reversion_clocks=%0d J_idle_clocks=%0d unexpected_tx=%0b",selector[i],guard,idle_clocks,bad_tx),UVM_LOW)
+      end
+      if(bad_tx)
+        `uvm_error("TESTMODE_INVALID_NAK_TX",$sformatf("selector=%02x unexpectedly enabled TX",selector[i]))
+    end
+    reset_for_test_mode();
+  endtask
+
+
+  // Sweep every unsupported 8-bit selector. Because none is allowed to
+  // enter a mode, valid can be withdrawn after each unsuccessful request.
+  // Check both observable TX behavior and the full-width decoder result.
+  task check_all_unsupported_selectors();
+    uvm_hdl_data_t decoded_value;
+    int checked;
+    bit bad_output;
+    reset_for_test_mode();
+    vif.diag_mode=1; env.sie.mon.fault_mode=1;
+    if(!uvm_hdl_check_path("top_tb.dut.test_sel_eff"))
+      `uvm_fatal("TESTMODE_SWEEP_PATH","Cannot observe top_tb.dut.test_sel_eff; check hierarchy and Xcelium access")
+    checked=0;
+    for(int sel=0;sel<256;sel++) begin
+      if(sel>=1 && sel<=4) continue;
+      @(negedge vif.clk);
+      vif.test_mode_active=0; vif.test_sel=sel;
+      repeat(4) @(negedge vif.clk);
+      if(!uvm_hdl_read("top_tb.dut.test_sel_eff",decoded_value))
+        `uvm_fatal("TESTMODE_SWEEP_READ","Unable to read selector decoder")
+      if(decoded_value[2:0] !== 3'b000)
+        `uvm_fatal("TESTMODE_SWEEP_INACTIVE",$sformatf("selector=%02x valid=0 decoded=%b",sel,decoded_value[2:0]))
+      @(negedge vif.clk); vif.test_mode_active=1;
+      repeat(4) @(negedge vif.clk);
+      if(!uvm_hdl_read("top_tb.dut.test_sel_eff",decoded_value))
+        `uvm_fatal("TESTMODE_SWEEP_READ","Unable to read selector decoder")
+      if(decoded_value[2:0] !== 3'b000)
+        `uvm_fatal("TESTMODE_SWEEP_DECODE",$sformatf("unsupported selector=%02x decoded=%b",sel,decoded_value[2:0]))
+      bad_output=0;
+      repeat(160) begin
+        @(negedge vif.clk);
+        if(vif.tx_valid !== 1'b0 || vif.phy_speed !== HS ||
+           vif.hs_term_en !== 1'b1 || vif.suspended !== 1'b0 ||
+           vif.bus_idle !== 1'b0) bad_output=1;
+      end
+      if(bad_output)
+        `uvm_fatal("TESTMODE_SWEEP_OUTPUT",$sformatf("unsupported selector=%02x affected normal HS behavior",sel))
+      checked++;
+    end
+    if(checked!=252)
+      `uvm_error("TESTMODE_SWEEP_COUNT",$sformatf("expected 252 unsupported values, checked=%0d",checked))
+    `uvm_info("TESTMODE_SWEEP_RESULT",$sformatf("checked=%0d unsupported selectors with valid=0 and valid=1",checked),UVM_LOW)
+    reset_for_test_mode();
+  endtask
+
+  // The preceding checks leave the second packet completed and TX inactive.
+  // Check the gap and the full decoded contents of three further packets.
+  task check_additional_test_packets(input byte unsigned expected[$]);
+    usb_wire_frame frame;
+    byte unsigned decoded_more[$];
+    string decode_error;
+    realtime previous_end, next_start, gap_ps;
+    int guard;
+    for(int n=0;n<3;n++) begin
+      if(vif.tx_valid !== 1'b0)
+        `uvm_fatal("TEST_PKT_MORE_SETUP",$sformatf("TX was not idle before repeat %0d",n))
+      previous_end=$realtime; guard=0;
+      while(vif.tx_valid !== 1'b1 && guard<61000) begin
+        @(negedge vif.clk); guard++;
+      end
+      next_start=$realtime; gap_ps=next_start-previous_end;
+      if(vif.tx_valid !== 1'b1)
+        `uvm_fatal("TEST_PKT_MORE_TIMEOUT",$sformatf("repeat=%0d did not start",n))
+      if(gap_ps>125_000_000.0)
+        `uvm_error("TEST_PKT_MORE_GAP",$sformatf("repeat=%0d gap=%0.3f us exceeds 125 us",n,gap_ps/1_000_000.0))
+      if(guard<88)
+        `uvm_error("TEST_PKT_MORE_GAP_DESIGN",$sformatf("repeat=%0d idle clocks=%0d below project minimum 88",n,guard))
+      frame=usb_wire_frame::type_id::create("additional_test_packet"); frame.speed=HS;
+      guard=0;
+      while(vif.tx_valid === 1'b1 && guard<10000) begin
+        frame.samples.push_back({vif.dp,vif.dm});
+        @(negedge vif.clk); guard++;
+      end
+      if(vif.tx_valid !== 1'b0)
+        `uvm_fatal("TEST_PKT_MORE_END",$sformatf("repeat=%0d did not finish",n))
+      decode_error=usb_wire_decoder::decode(frame,0,decoded_more);
+      if(decode_error!="") `uvm_error("TEST_PKT_MORE_DECODE",decode_error)
+      if(decoded_more.size()!=expected.size())
+        `uvm_error("TEST_PKT_MORE_LENGTH",$sformatf("repeat=%0d expected=%0d got=%0d",n,expected.size(),decoded_more.size()))
+      else foreach(expected[i])
+        if(decoded_more[i] !== expected[i])
+          `uvm_error("TEST_PKT_MORE_DATA",$sformatf("repeat=%0d byte=%0d expected=%02x actual=%02x",n,i,expected[i],decoded_more[i]))
+      `uvm_info("TEST_PKT_MORE_RESULT",$sformatf("repeat=%0d gap_us=%0.6f decoded_bytes=%0d",n,gap_ps/1_000_000.0,decoded_more.size()),UVM_LOW)
+    end
+  endtask
+
+
   task run_phase(uvm_phase phase);
 
     usb_wire_frame f;
@@ -1342,6 +1499,7 @@ class usb_phy_hs_test_modes_test extends usb_base_test;
     longint end_cycle;
     longint next_start;
     longint cycle;
+    longint unsigned packet_request_cycle;
     realtime gap_start_ps, gap_end_ps, gap_ps;
     bit hold_bad;
 
@@ -1357,6 +1515,8 @@ class usb_phy_hs_test_modes_test extends usb_base_test;
     end
 
     check_inactive_and_unsupported();
+    check_all_unsupported_selectors();
+    check_invalid_nak_alias_idle();
     check_inactive_selector_idle();
     check_busy_takeover(1,0);
     check_busy_takeover(2,0);
@@ -1420,6 +1580,7 @@ class usb_phy_hs_test_modes_test extends usb_base_test;
       end else begin
         check_long_mode_hold(2);
       end
+      check_mode_reset_recovery(mode);
     end
 
     reset_for_test_mode();
@@ -1449,6 +1610,7 @@ class usb_phy_hs_test_modes_test extends usb_base_test;
 
     send_rx(packet(8'h69, 3));
 
+    check_mode_reset_recovery(3);
     reset_for_test_mode();
     vif.diag_mode = 1;
 
@@ -1457,6 +1619,7 @@ class usb_phy_hs_test_modes_test extends usb_base_test;
     @(negedge vif.clk);
     vif.test_sel = 8'h04;
     vif.test_mode_active = 1'b1;
+    packet_request_cycle = vif.cycle_count;
 
     expected.push_back(8'hc3);
 
@@ -1516,6 +1679,7 @@ class usb_phy_hs_test_modes_test extends usb_base_test;
       )
     end
 
+    `uvm_info("TEST_PKT_ENTRY_LATENCY",$sformatf("Valid Test_Packet request to first TX=%0d PHY clocks; compare against designer's approximate 60-clock note",vif.cycle_count-packet_request_cycle),UVM_LOW)
     guard = 0;
     cycle = 0;
 
@@ -1628,7 +1792,9 @@ class usb_phy_hs_test_modes_test extends usb_base_test;
         `uvm_error("TEST_PKT_SECOND_DATA",$sformatf("byte=%0d expected=%02x actual=%02x",i,expected[i],decoded[i]))
     `uvm_info("TEST_PKT_SECOND_RESULT",$sformatf("decoded_bytes=%0d expected_bytes=%0d",decoded.size(),expected.size()),UVM_LOW)
 
+    check_additional_test_packets(expected);
     check_long_mode_hold(4);
+    check_mode_reset_recovery(4);
 
     @(negedge vif.clk);
 
@@ -1866,6 +2032,104 @@ class usb_phy_bus_idle_test extends usb_base_test;
     super.new(n,p);
   endfunction
 
+  // Compare before/after NBA at every PHY edge during this test. The SIE
+  // output may change only when sie_clk_en is high at the updating edge.
+  bit idle_monitor_done;
+  int unsigned idle_hold_low_checks, idle_hold_high_checks;
+  int unsigned idle_hold_violations;
+  task monitor_bus_idle_enable();
+    logic reset_before, enable_before, value_before;
+    while(!idle_monitor_done) begin
+      @(posedge vif.clk);
+      reset_before=vif.rst_n;
+      enable_before=vif.sie_clk_en;
+      value_before=vif.bus_idle;
+      #1fs;
+      if(reset_before === 1'b1 && vif.rst_n === 1'b1 && enable_before === 1'b0) begin
+        if(value_before === 1'b0) idle_hold_low_checks++;
+        if(value_before === 1'b1) idle_hold_high_checks++;
+        if($isunknown(value_before) || $isunknown(vif.bus_idle) || value_before !== vif.bus_idle) begin
+          idle_hold_violations++;
+          if(idle_hold_violations==1)
+            `uvm_error("BUS_IDLE_SIE_HOLD",$sformatf("bus_idle changed or became unknown on a disabled edge: before=%b after=%b",value_before,vif.bus_idle))
+        end
+      end
+    end
+  endtask
+
+
+  // Sweep the last-activity boundary across the 480-clock microsecond tick.
+  // The reference tick phase is reconstructed from reset release using the
+  // supplied 480 MHz tick generator; it does not rely on an internal force.
+  task check_bus_idle_phase(int capability, int tick_phase);
+    longint unsigned anchor_cycle, relative_cycle;
+    int guard;
+    realtime idle_start, elapsed_ps;
+    logic [1:0] j_state, k_state;
+
+    anchor_cycle=0;
+    fork
+      begin
+        configure_speed(capability);
+      end
+      begin
+        @(negedge vif.rst_n);
+        @(posedge vif.rst_n);
+        @(posedge vif.clk); #1fs;
+        // First active PHY edge after reset; cycle_count has updated.
+        anchor_cycle=vif.cycle_count;
+      end
+    join
+    if(anchor_cycle==0)
+      `uvm_fatal("BUS_IDLE_PHASE_SETUP","Missing tick reference after reset")
+    vif.diag_mode=1; env.sie.mon.fault_mode=1;
+    if(capability==2) begin
+      j_state=usb_model::symbol(FS,1);
+      k_state=usb_model::symbol(FS,0);
+      @(negedge vif.clk); {vif.analog_dp,vif.analog_dm}=2'b00;
+      vif.hs_squelch=0;
+      repeat(32) @(negedge vif.clk);
+      vif.hs_squelch=1;
+      guard=0;
+      while(vif.hs_term_en === 1'b1 && guard<480*3200) begin
+        @(negedge vif.clk); guard++;
+      end
+      if(vif.hs_term_en !== 1'b0)
+        `uvm_fatal("BUS_IDLE_PHASE_REVERT","HS did not revert before the FS-J idle phase")
+    end else begin
+      j_state=usb_model::symbol(vif.speed,1);
+      k_state=usb_model::symbol(vif.speed,0);
+    end
+    // The K pulse is shorter than the 2.5 us qualified-resume filter.
+    @(negedge vif.clk); {vif.analog_dp,vif.analog_dm}=k_state;
+    repeat(32) @(negedge vif.clk);
+    guard=0;
+    relative_cycle=(vif.cycle_count-anchor_cycle)%480;
+    while(relative_cycle != tick_phase && guard<480) begin
+      @(negedge vif.clk); guard++;
+      relative_cycle=(vif.cycle_count-anchor_cycle)%480;
+    end
+    if(relative_cycle != tick_phase)
+      `uvm_fatal("BUS_IDLE_PHASE_ALIGN",$sformatf("Could not reach phase=%0d",tick_phase))
+    if(vif.bus_idle !== 1'b0)
+      `uvm_error("BUS_IDLE_PHASE_SETUP","bus_idle was not low after activity")
+    {vif.analog_dp,vif.analog_dm}=j_state;
+    idle_start=$realtime;
+    guard=0;
+    while(vif.bus_idle !== 1'b1 && guard<480*5100) begin
+      @(negedge vif.clk); guard++;
+    end
+    elapsed_ps=$realtime-idle_start;
+    if(vif.bus_idle !== 1'b1)
+      `uvm_error("BUS_IDLE_PHASE_TIMEOUT",$sformatf("phase=%0d bus_idle did not assert",tick_phase))
+    if(elapsed_ps < 5_000_000_000.0)
+      `uvm_error("BUS_IDLE_PHASE_EARLY",$sformatf("phase=%0d elapsed=%0.6f ms",tick_phase,elapsed_ps/1_000_000_000.0))
+    if(vif.suspended !== 1'b1)
+      `uvm_error("BUS_IDLE_PHASE_SUSPEND",$sformatf("phase=%0d suspended=%b",tick_phase,vif.suspended))
+    `uvm_info("BUS_IDLE_PHASE_RESULT",$sformatf("capability=%0d phase=%0d elapsed_ms=%0.6f suspended=%b bus_idle=%b",capability,tick_phase,elapsed_ps/1_000_000_000.0,vif.suspended,vif.bus_idle),UVM_LOW)
+  endtask
+
+
   task run_phase(uvm_phase phase);
     logic [1:0] j_state, k_state;
     int reversion_clocks, idle_clocks, clear_clocks;
@@ -1873,6 +2137,11 @@ class usb_phy_bus_idle_test extends usb_base_test;
     int gate_wait;
 
     phase.raise_objection(this);
+    idle_monitor_done=0; idle_hold_low_checks=0;
+    idle_hold_high_checks=0; idle_hold_violations=0;
+    fork
+      monitor_bus_idle_enable();
+    join_none
     initialize();
     was_hs=(vif.speed==HS);
     if(vif.phy_speed !== vif.speed)
@@ -2015,6 +2284,18 @@ class usb_phy_bus_idle_test extends usb_base_test;
       `uvm_error("BUS_IDLE_DETACH_HOLD","bus_idle did not remain low while disconnected")
     `uvm_info("BUS_IDLE_DETACH_FROM_HIGH",$sformatf("Disconnect cleared asserted bus_idle in %0d clocks",gate_wait),UVM_LOW)
     `uvm_info("BUS_IDLE_RESULT",$sformatf("speed=%0d reversion_clocks=%0d J_idle_clocks=%0d clear_clocks=%0d",vif.speed,reversion_clocks,idle_clocks,clear_clocks),UVM_LOW)
+    check_bus_idle_phase(int'(vif.speed),0);
+    check_bus_idle_phase(int'(vif.speed),120);
+    check_bus_idle_phase(int'(vif.speed),240);
+    check_bus_idle_phase(int'(vif.speed),360);
+    check_bus_idle_phase(int'(vif.speed),479);
+    @(negedge vif.clk); vif.rst_n=0; vif.connect_en=0;
+    idle_monitor_done=1;
+    @(negedge vif.clk);
+    wait fork;
+    if(idle_hold_low_checks==0 || idle_hold_high_checks==0)
+      `uvm_error("BUS_IDLE_SIE_COVER",$sformatf("Need disabled-edge checks at both values: low=%0d high=%0d",idle_hold_low_checks,idle_hold_high_checks))
+    `uvm_info("BUS_IDLE_SIE_RESULT",$sformatf("disabled_low=%0d disabled_high=%0d violations=%0d",idle_hold_low_checks,idle_hold_high_checks,idle_hold_violations),UVM_LOW)
     phase.drop_objection(this);
   endtask
 endclass
