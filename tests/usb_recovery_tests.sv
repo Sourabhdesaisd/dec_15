@@ -5,7 +5,7 @@ class usb_phy_rx_fault_recovery_matrix_test extends usb_fault_base;
   function new(string n,uvm_component p); super.new(n,p); endfunction
   task run_one(int kind,int pos);
     usb_packet p; logic [1:0] b[$]; int sync_len,end_len,index,cpb;
-    logic [1:0] hold_state;
+    logic [1:0] hold_state; int recovery_before; 
     cpb=usb_model::clocks_per_bit(vif.speed);
     sync_len=(vif.speed==HS)?32:8; end_len=(vif.speed==HS)?8:3;
     p=packet(8'h00,16); usb_model::encode(p,b);
@@ -28,7 +28,15 @@ class usb_phy_rx_fault_recovery_matrix_test extends usb_fault_base;
       end
       default:`uvm_fatal("FAULT_SETUP","unknown fault kind")
     endcase
-    observe_begin(); drive_symbols(b,2083.333333*cpb); observe_end();
+    observe_begin();
+    drive_symbols(b,2083.333333*cpb);
+    // Match the directed missing-EOP and random-fault recovery tests.
+    // Wait in bit times so LS and FS receive the same idle-symbol budget.
+    if(kind==1) begin
+      `uvm_info("RECOVERY_IDLE_WAIT",$sformatf("Missing EOP: waiting 60 bit times at speed=%0d",vif.speed),UVM_LOW)
+      repeat(60*cpb) @(negedge vif.clk);
+    end
+    observe_end();
     if(!env.sie.mon.saw_active) `uvm_error("FAULT_NO_PACKET",$sformatf("fault kind=%0d pos=%0d never entered RX active",kind,pos))
     if(vif.rx_active!==0) `uvm_error("FAULT_TIMEOUT",$sformatf("RX remains active after fault kind=%0d pos=%0d",kind,pos))
     if(env.sie.mon.fault_active_rises>1)
@@ -49,7 +57,10 @@ class usb_phy_rx_fault_recovery_matrix_test extends usb_fault_base;
     // Missing EOP, stuck symbol, and malformed EOP have no dedicated bins.
     if(kind==0) fault_cg.sample(int'(vif.speed),1,pos);
     if(kind==3) fault_cg.sample(int'(vif.speed),3,pos);
+    recovery_before=env.scb.rx_observed.size();
     clean_recovery();
+    if(env.scb.rx_observed.size()!=recovery_before+1)
+      `uvm_error("FAULT_RECOVERY",$sformatf("Recovery packet missing or duplicated: speed=%0d kind=%0d pos=%0d before=%0d after=%0d",vif.speed,kind,pos,recovery_before,env.scb.rx_observed.size()))
   endtask
   task run_phase(uvm_phase phase);
     phase.raise_objection(this); initialize();

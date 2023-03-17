@@ -143,6 +143,18 @@ interface usb_if(input logic clk);
   logic cdr_hs_strobe;
   logic cdr_fsls_strobe;
 
+  // Detailed FS/LS CDR phase-counter and synchronizer observations.
+  // The 9-bit widths match the 480-MHz CDR's max OSR of 320 clocks.
+  logic       cdr_fsls_core_en;
+  logic       cdr_fsls_speed_changed;
+  logic [8:0] cdr_fsls_phase_count;
+  logic [8:0] cdr_fsls_osr;
+  logic       cdr_fsls_phase_valid;
+  logic       cdr_fsls_sample_enable;
+  logic [1:0] cdr_fsls_sync_line;
+  logic [1:0] cdr_fsls_meta;
+  logic [1:0] cdr_fsls_ff;
+
 
   // ----------------------------------------------------------
   // PHY-01 reset / elastic-buffer observations
@@ -161,3 +173,4 @@ interface usb_if(input logic clk);
   logic ctrl_line_j;
 
 endinterface
+

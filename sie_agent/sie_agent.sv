@@ -193,6 +193,12 @@ class sie_monitor extends uvm_monitor;
 
   byte unsigned fault_bytes[$];
 
+  // Packet timing history for TX/RX functional coverage.
+  longint unsigned last_tx_end_cycle;
+  longint unsigned last_rx_end_cycle;
+  bit have_last_tx_end;
+  bit have_last_rx_end;
+
 
   // ----------------------------------------------------------
   // Clear observations before a new fault scenario
@@ -227,6 +233,11 @@ class sie_monitor extends uvm_monitor;
 
     tx_ap = new("tx_ap", this);
     rx_ap = new("rx_ap", this);
+
+    last_tx_end_cycle = 0;
+    last_rx_end_cycle = 0;
+    have_last_tx_end = 0;
+    have_last_rx_end = 0;
 
   endfunction
 
@@ -282,6 +293,8 @@ class sie_monitor extends uvm_monitor;
 
         tx = null;
         rx = null;
+        have_last_tx_end = 0;
+        have_last_rx_end = 0;
 
       end else if (vif.sie_clk_en) begin
 
@@ -314,8 +327,10 @@ class sie_monitor extends uvm_monitor;
             tx.speed = vif.phy_speed;
 
             tx.sof = vif.sof;
-
             tx.accept_cycle = cycle;
+            tx.gap_clks = 0;
+            if (have_last_tx_end && (cycle > last_tx_end_cycle))
+              tx.gap_clks = int'(cycle - last_tx_end_cycle - 1);
 
           end
 
@@ -333,6 +348,8 @@ class sie_monitor extends uvm_monitor;
             if (vif.sie_eop) begin
 
               tx.last_accept_cycle = cycle;
+              last_tx_end_cycle = cycle;
+              have_last_tx_end = 1;
 
               tx_ap.write(tx);
 
@@ -425,8 +442,12 @@ class sie_monitor extends uvm_monitor;
             );
 
             // Use actual operating speed, not capability.
-
             rx.speed = vif.phy_speed;
+            rx.accept_cycle = cycle;
+            rx.last_accept_cycle = cycle;
+            rx.gap_clks = 0;
+            if (have_last_rx_end && (cycle > last_rx_end_cycle))
+              rx.gap_clks = int'(cycle - last_rx_end_cycle - 1);
 
           end
 
@@ -440,9 +461,12 @@ class sie_monitor extends uvm_monitor;
           end else begin
 
             rx.data.push_back(vif.data_out);
+            rx.last_accept_cycle = cycle;
 
             if (vif.rx_eop) begin
 
+              last_rx_end_cycle = cycle;
+              have_last_rx_end = 1;
               rx_ap.write(rx);
 
               rx = null;
@@ -528,3 +552,4 @@ class sie_agent extends uvm_agent;
   endfunction
 
 endclass
+

@@ -40,8 +40,11 @@ class usb_phy_mixed_fault_recovery_test extends usb_phy_rx_fault_recovery_matrix
     phase.raise_objection(this); initialize();
     if($value$plusargs("PACKETS=%d",count)) begin end
     if(count<1) `uvm_fatal("COUNT","PACKETS must be positive")
+    // Keep capability fixed during each run; select it with USB_SPEED.
+    choice=int'(vif.speed);
     repeat(count) begin
-      choice=$urandom_range(2,0); if(vif.speed != speed_t'(choice) || vif.phy_speed != speed_t'(choice)) configure_speed(choice);
+      if(vif.speed !== speed_t'(choice) || vif.phy_speed !== speed_t'(choice))
+        `uvm_fatal("MIXED_SPEED",$sformatf("Unexpected speed: expected=%0d capability=%0d active=%0d",choice,vif.speed,vif.phy_speed))
       p=packet($urandom_range(255,0),$urandom_range(8,1),1);
       send_tx(p);
       kind=$urandom_range(3,0); position=$urandom_range(2,0);

@@ -273,6 +273,40 @@ module top_tb #(
   assign vif.cdr_fsls_strobe =
     dut.dut_cdr.fsls_strobe;
 
+  // Detailed FS/LS CDR phase and synchronizer taps for functional coverage.
+  assign vif.cdr_fsls_core_en =
+    dut.dut_cdr.u_cdr_fs_ls.core_en;
+
+  assign vif.cdr_fsls_speed_changed =
+    dut.dut_cdr.u_cdr_fs_ls.speed_changed;
+
+  assign vif.cdr_fsls_phase_count =
+    dut.dut_cdr.u_cdr_fs_ls.phase_count;
+
+  assign vif.cdr_fsls_osr =
+    dut.dut_cdr.u_cdr_fs_ls.osr;
+
+  assign vif.cdr_fsls_phase_valid =
+    dut.dut_cdr.u_cdr_fs_ls.phase_valid;
+
+  assign vif.cdr_fsls_sample_enable =
+    dut.dut_cdr.u_cdr_fs_ls.sample_enable;
+
+  assign vif.cdr_fsls_sync_line = {
+    dut.dut_cdr.u_cdr_fs_ls.dp_sync,
+    dut.dut_cdr.u_cdr_fs_ls.dm_sync
+  };
+
+  assign vif.cdr_fsls_meta = {
+    dut.dut_cdr.u_cdr_fs_ls.u_sync_deglitch.dp_meta,
+    dut.dut_cdr.u_cdr_fs_ls.u_sync_deglitch.dm_meta
+  };
+
+  assign vif.cdr_fsls_ff = {
+    dut.dut_cdr.u_cdr_fs_ls.u_sync_deglitch.dp_ff,
+    dut.dut_cdr.u_cdr_fs_ls.u_sync_deglitch.dm_ff
+  };
+
 
   // ----------------------------------------------------------
   // Initial interface values and UVM start
@@ -327,3 +361,4 @@ module top_tb #(
   end
 
 endmodule
+

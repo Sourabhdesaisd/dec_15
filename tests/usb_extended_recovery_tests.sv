@@ -8,9 +8,11 @@ class usb_phy_random_recovery_matrix_test extends usb_phy_rx_fault_recovery_matr
     phase.raise_objection(this); initialize();
     if ($value$plusargs("FAULTS=%d",count)) begin end
     if (count<1) `uvm_fatal("COUNT","FAULTS must be positive")
+    // Keep capability fixed during each run; use separate USB_SPEED runs.
+    speed_index=int'(vif.speed);
     repeat(count) begin
-      speed_index=$urandom_range(2,0);
-      if(vif.speed != speed_t'(speed_index) || vif.phy_speed != speed_t'(speed_index)) configure_speed(speed_index);
+      if(vif.speed !== speed_t'(speed_index) || vif.phy_speed !== speed_t'(speed_index))
+        `uvm_fatal("RECOVERY_SPEED",$sformatf("Unexpected speed: expected=%0d capability=%0d active=%0d",speed_index,vif.speed,vif.phy_speed))
       kind=$urandom_range((speed_index==2)?3:4,0);
       position=(kind==4)?0:$urandom_range(2,0);
       run_one(kind,position);
