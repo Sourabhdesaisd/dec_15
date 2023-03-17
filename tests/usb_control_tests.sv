@@ -1679,7 +1679,13 @@ class usb_phy_hs_test_modes_test extends usb_base_test;
       )
     end
 
-    `uvm_info("TEST_PKT_ENTRY_LATENCY",$sformatf("Valid Test_Packet request to first TX=%0d PHY clocks; compare against designer's approximate 60-clock note",vif.cycle_count-packet_request_cycle),UVM_LOW)
+    // Designer contract: idle-path Test_Packet starts within 112 PHY clocks.
+    // This request follows reset_for_test_mode(), before any SIE TX request.
+    if ((vif.cycle_count - packet_request_cycle) > 112)
+      `uvm_error("TEST_PKT_ENTRY_TIMEOUT",
+        $sformatf("Test_Packet first TX started after %0d PHY clocks; maximum is 112 for an idle TX path", vif.cycle_count - packet_request_cycle))
+    `uvm_info("TEST_PKT_ENTRY_LATENCY",
+      $sformatf("Idle-path Test_Packet request to first TX=%0d PHY clocks; limit=112", vif.cycle_count-packet_request_cycle), UVM_LOW)
     guard = 0;
     cycle = 0;
 

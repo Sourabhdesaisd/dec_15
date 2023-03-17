@@ -32,6 +32,7 @@
 ../rtl/top_ls_fs_hs.sv
 ../rtl/phy_rx_top.sv
 ../rtl/phy_top.sv
+../env/usb_phy_checker.sv
 ../env/usb_if.sv
 ../env/usb_tb_pkg.sv
 ../env/usb_assertions.sv

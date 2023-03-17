@@ -1207,24 +1207,107 @@ class usb_phy_tx_sie_contract_violation_test extends usb_fault_base;
     send_tx(packet(8'h5a)); 
   endtask
 
-  task characterize_held_valid();
+task characterize_held_valid();
 
-    int transfers,guard,cpb;
-     vif.diag_mode=1;
-    cpb=usb_model::clocks_per_bit(vif.speed); transfers=0; guard=0;
-    @(negedge vif.clk); vif.sie_valid=1; vif.sie_data=8'h55; vif.sie_sop=1; vif.sie_eop=1;
-    do begin @(posedge vif.clk); guard++;
-      if(guard>500000) `uvm_fatal("HELD_VALID_TIMEOUT","first packet not accepted")
-    end while(!(vif.sie_clk_en && vif.sie_ready));
-    // Keeping VALID and the same item after a handshake may be interpreted as
-    // another item. Characterize acceptance; do not assume deduplication.
-    repeat(32) begin @(posedge vif.clk); if(vif.sie_clk_en && vif.sie_ready) transfers++; end
-    @(negedge vif.clk); vif.sie_valid=0; vif.sie_sop=0; vif.sie_eop=0;
-    repeat(150*cpb+100) @(negedge vif.clk);
-    if(vif.tx_valid!==0) `uvm_error("HELD_VALID_HANG","TX did not return to idle")
-    `uvm_info("HELD_VALID",$sformatf("extra enabled handshakes while valid held=%0d",transfers),UVM_LOW)
-    vif.diag_mode=0; send_tx(packet(8'h5a)); 
-  endtask
+    int transfers;
+    int guard;
+    int cpb;
+
+    // Keep diagnostic mode enabled during intentional
+    // SIE contract-violation stimulus.
+    vif.diag_mode = 1'b1;
+
+    cpb       = usb_model::clocks_per_bit(vif.speed);
+    transfers = 0;
+    guard     = 0;
+
+    // Present one SIE transaction.
+    @(negedge vif.clk);
+
+    vif.sie_valid = 1'b1;
+    vif.sie_data  = 8'h55;
+    vif.sie_sop   = 1'b1;
+    vif.sie_eop   = 1'b1;
+
+    // Wait for the first enabled handshake.
+    do begin
+        @(posedge vif.clk);
+
+        guard++;
+
+        if (guard > 500000)
+            `uvm_fatal(
+                "HELD_VALID_TIMEOUT",
+                "First packet was not accepted"
+            )
+
+    end while (!(vif.sie_clk_en && vif.sie_ready));
+
+    // Intentionally hold VALID after the first handshake.
+    // Additional handshakes are counted for characterization.
+    repeat (32) begin
+
+        @(posedge vif.clk);
+
+        if (vif.sie_clk_en && vif.sie_ready)
+            transfers++;
+
+    end
+
+    // End the intentional diagnostic stimulus.
+    @(negedge vif.clk);
+
+    vif.sie_valid = 1'b0;
+    vif.sie_data  = 8'h00;
+    vif.sie_sop   = 1'b0;
+    vif.sie_eop   = 1'b0;
+
+    // Allow the TX path to finish.
+    repeat (150 * cpb + 100)
+        @(negedge vif.clk);
+
+    if (vif.tx_valid !== 1'b0) begin
+        `uvm_error(
+            "HELD_VALID_HANG",
+            "TX did not return to idle"
+        )
+    end
+
+    `uvm_info(
+        "HELD_VALID",
+        $sformatf(
+            "Extra enabled handshakes while VALID held = %0d",
+            transfers
+        ),
+        UVM_LOW
+    )
+
+    // IMPORTANT:
+    // The intentional violation may have left a pending
+    // transaction in the assertion monitor.
+    //
+    // Keep diag_mode enabled while reset clears that state.
+    vif.rst_n = 1'b0;
+
+    repeat (20)
+        @(negedge vif.clk);
+
+    vif.rst_n = 1'b1;
+
+    // Allow the PHY to recover after reset.
+    repeat (40)
+        @(negedge vif.clk);
+
+    configure_speed(int'(vif.speed));
+
+    // Re-enable normal assertions only after reset recovery.
+    vif.diag_mode = 1'b0;
+
+    // Verify that normal TX traffic works after recovery.
+    send_tx(packet(8'h5a));
+
+endtask
+
 
   task run_phase(uvm_phase phase);
     phase.raise_objection(this); initialize();
@@ -1299,7 +1382,16 @@ class usb_phy_rx_random_fault_recovery_test extends usb_fault_base;
     end
     `uvm_info("PHY18_CASE",$sformatf("speed=%0d fault=%0d position=%0d bytes=%0d",vif.speed,kind,position,length),UVM_LOW)
     if(coverage_kind>=0) fault_cg.sample(int'(vif.speed),coverage_kind,position);
-    observe_begin(); drive_symbols(bits,2083.333333*usb_model::clocks_per_bit(vif.speed)); observe_end();
+    observe_begin();
+    drive_symbols(bits,2083.333333*usb_model::clocks_per_bit(vif.speed));
+    // Missing EOP can require a speed-dependent idle interval to finish
+    // abort/drain. Match the directed missing-EOP test's additional 60 bit
+    // times before switching off fault observation and sending recovery.
+    if(kind==3) begin
+      `uvm_info("PHY18_IDLE_WAIT", $sformatf("Missing EOP: waiting 60 bit times at speed=%0d before recovery", vif.speed), UVM_LOW)
+      repeat(60*usb_model::clocks_per_bit(vif.speed)) @(negedge vif.clk);
+    end
+    observe_end();
     if(vif.rx_active!==1'b0 || env.sie.mon.fault_active_rises>1)
       `uvm_error("PHY18_GHOST","Fault produced extra RX activity or did not return to idle")
     if(kind==0 && (!env.sie.mon.saw_sync || env.sie.mon.fault_bytes.size()!=0))
@@ -1323,20 +1415,22 @@ class usb_phy_rx_random_fault_recovery_test extends usb_fault_base;
     if($value$plusargs("FAULTS=%d",n)) begin end
     if(n<1) `uvm_fatal("PHY18_COUNT","FAULTS must be positive")
     foreach(hits[i,j]) hits[i][j]=0;
+    // The device capability is fixed per run. Run separate USB_SPEED
+    // configurations; initialize() negotiates HS for an HS-capable device.
+    choice=int'(vif.speed);
     repeat(n) begin
-      choice=$urandom_range(2,0);
-      if(vif.tx_valid!==1'b0 || vif.rx_active!==1'b0)
-        `uvm_error("PHY18_SPEED","Speed changed while a path was active")
-      if(vif.speed != speed_t'(choice) || vif.phy_speed != speed_t'(choice)) configure_speed(choice);
+      if(vif.speed !== speed_t'(choice))
+        `uvm_fatal("PHY18_CAPABILITY", "Device speed capability changed during the run")
+      if(vif.phy_speed !== speed_t'(choice))
+        `uvm_fatal("PHY18_OPERATING_SPEED", $sformatf("Expected operating speed %0d, observed %0d", choice, vif.phy_speed))
       kind=$urandom_range(6,0);
       if(choice==2 && kind==5) kind=6; // LS/FS SE0-to-K is not an HS EOP.
       position=$urandom_range(2,0); length=$urandom_range(24,8);
       hits[choice][kind]++;
       run_fault(kind,position,length);
     end
-    for(int speed=0;speed<3;speed++)
-      for(int kind=0;kind<7;kind++)
-        `uvm_info("PHY18_COVER",$sformatf("speed=%0d fault=%0d cases=%0d",speed,kind,hits[speed][kind]),UVM_LOW)
+    for(int kind=0;kind<7;kind++)
+      `uvm_info("PHY18_COVER",$sformatf("speed=%0d fault=%0d cases=%0d",choice,kind,hits[choice][kind]),UVM_LOW)
     phase.drop_objection(this);
   endtask
 endclass
@@ -1488,11 +1582,14 @@ class usb_phy_mixed_path_random_regression_test extends usb_fault_base;
     if($value$plusargs("PACKETS=%d",n)) begin end
     if(n<1) `uvm_fatal("PHY21_COUNT","PACKETS must be positive")
     foreach(hits[i,j]) hits[i][j]=0;
+    // Capability is fixed for the entire run. Exercise LS, FS and HS in
+    // separate +USB_SPEED runs; initialize() performs HS negotiation.
+    choice=int'(vif.speed);
     repeat(n) begin
-      choice=$urandom_range(2,0);
-      if(vif.tx_valid!==1'b0 || vif.rx_active!==1'b0)
-        `uvm_error("PHY21_SPEED","Speed changed while a path was active")
-      if(vif.speed != speed_t'(choice) || vif.phy_speed != speed_t'(choice)) configure_speed(choice);
+      if(vif.speed !== speed_t'(choice))
+        `uvm_fatal("PHY21_CAPABILITY", "Device speed capability changed during the run")
+      if(vif.phy_speed !== speed_t'(choice))
+        `uvm_fatal("PHY21_OPERATING_SPEED", $sformatf("Expected operating speed %0d, observed %0d", choice, vif.phy_speed))
       operation=$urandom_range(4,0); hits[choice][operation]++;
       length=(choice==0)?$urandom_range(8,1):$urandom_range(32,1);
       pattern=$urandom_range(4,0);
@@ -1505,12 +1602,10 @@ class usb_phy_mixed_path_random_regression_test extends usb_fault_base;
         4:reset_rx_inflight();
       endcase
     end
-    for(int speed=0;speed<3;speed++) begin
-      for(int op=0;op<5;op++) begin
-        `uvm_info("PHY21_COUNT",$sformatf("speed=%0d operation=%0d count=%0d",speed,op,hits[speed][op]),UVM_LOW)
-        if(n>=200 && hits[speed][op]==0)
-          `uvm_error("PHY21_COVER",$sformatf("No cases for speed=%0d operation=%0d",speed,op))
-      end
+    for(int op=0;op<5;op++) begin
+      `uvm_info("PHY21_COUNT",$sformatf("speed=%0d operation=%0d count=%0d",choice,op,hits[choice][op]),UVM_LOW)
+      if(n>=200 && hits[choice][op]==0)
+        `uvm_error("PHY21_COVER",$sformatf("No cases for speed=%0d operation=%0d",choice,op))
     end
     phase.drop_objection(this);
   endtask

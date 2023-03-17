@@ -12,6 +12,8 @@ package usb_tb_pkg;
   `include "usb_coverage.sv"
   `include "usb_env.sv"
   `include "usb_tests.sv"
+`include "usb_phy_tx_unexpected_sop_smoke_test.sv"
+  
   `include "usb_fault_tests.sv"
   `include "usb_phy_reset_clock_mode_v2_test.sv"
   `include "usb_matrix_tests.sv"
