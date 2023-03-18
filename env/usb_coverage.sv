@@ -57,14 +57,12 @@ class usb_coverage extends uvm_component;
       bins ls = {0};
       bins fs = {1};
       bins hs = {2};
-      bins invalid_speed = default;
     }
 
     cp_direction: coverpoint direction {
       bins tx_accepted = {0};
       bins rx_observed = {1};
       bins rx_stimulus = {2};
-      bins invalid_direction = default;
     }
 
     cp_length: coverpoint length {
@@ -82,7 +80,6 @@ class usb_coverage extends uvm_component;
     cp_sof: coverpoint sof {
       bins normal_packet = {0};
       bins sof_packet    = {1};
-      bins unknown_value = default;
     }
 
     cp_pid_class: coverpoint pid_class {
@@ -206,8 +203,34 @@ class usb_coverage extends uvm_component;
     x_direction_sof   : cross cp_direction, cp_sof;
     x_speed_pid       : cross cp_speed, cp_pid_class;
     x_direction_pid   : cross cp_direction, cp_pid_class;
-    x_pid_crc16       : cross cp_pid_class, cp_crc16_status;
-    x_first_last      : cross cp_first_byte, cp_last_byte;
+    x_pid_crc16       : cross cp_pid_class, cp_crc16_status {
+      ignore_bins non_data_pid_with_crc =
+        (binsof(cp_pid_class.not_pid) || binsof(cp_pid_class.out_token) ||
+         binsof(cp_pid_class.in_token) || binsof(cp_pid_class.setup_token) ||
+         binsof(cp_pid_class.sof_token) || binsof(cp_pid_class.ack) ||
+         binsof(cp_pid_class.nak) || binsof(cp_pid_class.stall) ||
+         binsof(cp_pid_class.nyet) || binsof(cp_pid_class.pre_err) ||
+         binsof(cp_pid_class.ping) || binsof(cp_pid_class.split) ||
+         binsof(cp_pid_class.reserved)) &&
+        (binsof(cp_crc16_status.valid_crc16) ||
+         binsof(cp_crc16_status.invalid_crc16) ||
+         binsof(cp_crc16_status.data_packet_too_short));
+      ignore_bins data_pid_marked_not_data =
+        (binsof(cp_pid_class.data0) || binsof(cp_pid_class.data1) ||
+         binsof(cp_pid_class.data2) || binsof(cp_pid_class.mdata)) &&
+        binsof(cp_crc16_status.not_data_pid);
+    }
+    x_first_last      : cross cp_first_byte, cp_last_byte {
+      ignore_bins empty_first_nonempty_last = binsof(cp_first_byte.empty) &&
+        (binsof(cp_last_byte.zero) || binsof(cp_last_byte.all_ones) ||
+         binsof(cp_last_byte.five_five) || binsof(cp_last_byte.aa) ||
+         binsof(cp_last_byte.data0_pid) || binsof(cp_last_byte.other));
+      ignore_bins nonempty_first_empty_last =
+        (binsof(cp_first_byte.zero) || binsof(cp_first_byte.all_ones) ||
+         binsof(cp_first_byte.five_five) || binsof(cp_first_byte.aa) ||
+         binsof(cp_first_byte.data0_pid) || binsof(cp_first_byte.other)) &&
+        binsof(cp_last_byte.empty);
+    }
     x_pattern_stuff   : cross cp_payload_pattern, cp_stuffing_kind;
   endgroup
 
@@ -230,7 +253,6 @@ class usb_coverage extends uvm_component;
 
     cp_speed: coverpoint speed {
       bins ls = {0}; bins fs = {1}; bins hs = {2};
-      bins invalid_speed = default;
     }
 
     cp_direction: coverpoint direction {
@@ -249,7 +271,6 @@ class usb_coverage extends uvm_component;
     // One bin for each byte value, 0x00 through 0xFF.
     cp_byte_value: coverpoint byte_value {
       bins every_byte_value[] = {[0:255]};
-      bins invalid_byte = default;
     }
 
     cp_byte_class: coverpoint byte_class {
@@ -264,7 +285,9 @@ class usb_coverage extends uvm_component;
     cp_one_count: coverpoint one_count {
       bins zero_ones = {0};
       bins one_two   = {[1:2]};
-      bins three_five= {[3:5]};
+      bins three_ones= {3};
+      bins four_ones = {4};
+      bins five_ones = {5};
       bins six_seven = {[6:7]};
       bins eight_ones= {8};
     }
@@ -287,7 +310,22 @@ class usb_coverage extends uvm_component;
     x_speed_direction : cross cp_speed, cp_direction;
     x_speed_byte_class: cross cp_speed, cp_byte_class;
     x_position_class  : cross cp_position, cp_byte_class;
-    x_byte_population : cross cp_byte_class, cp_one_count;
+    x_byte_population : cross cp_byte_class, cp_one_count {
+      ignore_bins zero_with_nonzero = binsof(cp_byte_class.zero) &&
+        (binsof(cp_one_count.one_two) || binsof(cp_one_count.three_ones) ||
+         binsof(cp_one_count.four_ones) || binsof(cp_one_count.five_ones) ||
+         binsof(cp_one_count.six_seven) || binsof(cp_one_count.eight_ones));
+      ignore_bins ff_with_non_eight = binsof(cp_byte_class.ff) &&
+        (binsof(cp_one_count.zero_ones) || binsof(cp_one_count.one_two) ||
+         binsof(cp_one_count.three_ones) || binsof(cp_one_count.four_ones) ||
+         binsof(cp_one_count.five_ones) || binsof(cp_one_count.six_seven));
+      ignore_bins fixed_four_with_other =
+        (binsof(cp_byte_class.five_five) || binsof(cp_byte_class.aa) ||
+         binsof(cp_byte_class.data0_pid)) &&
+        (binsof(cp_one_count.zero_ones) || binsof(cp_one_count.one_two) ||
+         binsof(cp_one_count.three_ones) || binsof(cp_one_count.five_ones) ||
+         binsof(cp_one_count.six_seven) || binsof(cp_one_count.eight_ones));
+    }
   endgroup
 
   // TX packet acceptance span, measured from first to last accepted SIE byte.
@@ -359,9 +397,8 @@ class usb_coverage extends uvm_component;
       bins eop_only={1};
       bins sop_only={2};
       bins sop_and_eop={3};
-      bins unknown_marker={4};
     }
-    cp_sof: coverpoint sof { bins normal={0}; bins sof={1}; bins unknown={2}; }
+    cp_sof: coverpoint sof { bins normal={0}; bins sof={1}; }
     x_speed_marker: cross cp_speed, cp_marker;
     x_speed_byte  : cross cp_speed, cp_byte;
   endgroup
@@ -378,7 +415,6 @@ class usb_coverage extends uvm_component;
     }
     cp_marker: coverpoint marker {
       bins neither={0}; bins eop_only={1}; bins sop_only={2}; bins both={3};
-      bins unknown_marker={4};
     }
     cp_stall_length: coverpoint stall_length {
       bins one_enabled_cycle = {1};
@@ -397,10 +433,10 @@ class usb_coverage extends uvm_component;
     option.per_instance = 1;
 
     cp_speed: coverpoint speed { bins ls={0}; bins fs={1}; bins hs={2}; }
-    cp_tx_active: coverpoint tx_active { bins idle={0}; bins active={1}; bins unknown={2}; }
-    cp_underrun: coverpoint underrun { bins no_underrun={0}; bins underrun={1}; bins unknown={2}; }
+    cp_tx_active: coverpoint tx_active { bins idle={0}; bins active={1}; }
+    cp_underrun: coverpoint underrun { bins no_underrun={0}; bins underrun={1}; }
     cp_line: coverpoint line_class {
-      bins j={0}; bins k={1}; bins se0={2}; bins se1={3}; bins unknown={4};
+      bins j={0}; bins k={1}; bins se0={2}; bins se1={3};
     }
     x_speed_underrun: cross cp_speed, cp_underrun;
     x_active_underrun: cross cp_tx_active, cp_underrun;
@@ -445,14 +481,13 @@ class usb_coverage extends uvm_component;
       bins none={0}; bins observed={[1:$]};
     }
     cp_final_line: coverpoint final_line_class {
-      bins j={0}; bins k={1}; bins se0={2}; bins se1={3}; bins unknown={4};
+      bins j={0}; bins k={1}; bins se0={2}; bins se1={3};
     }
     cp_eop: coverpoint eop_class {
       bins invalid_or_missing={0};
       bins lsfs_se0_se0_j={1};
       bins hs_8_bit_tail={2};
       bins hs_40_bit_tail={3};
-      bins malformed_unknown={4};
     }
     cp_alignment: coverpoint sample_alignment {
       bins aligned={1}; bins non_integer_symbol_width={0};
@@ -545,30 +580,28 @@ class usb_coverage extends uvm_component;
     option.per_instance = 1;
 
     cp_speed: coverpoint speed { bins ls={0}; bins fs={1}; bins hs={2}; }
-    cp_active: coverpoint active { bins inactive={0}; bins active={1}; bins unknown={2}; }
-    cp_valid: coverpoint valid { bins invalid={0}; bins valid={1}; bins unknown={2}; }
+    cp_active: coverpoint active { bins inactive={0}; bins active={1}; }
+    cp_valid: coverpoint valid { bins invalid={0}; bins valid={1}; }
     cp_marker: coverpoint marker {
       bins no_marker={0}; bins eop_only={1}; bins sop_only={2}; bins sop_eop={3};
-      bins unknown_marker={4};
     }
-    cp_rx_error: coverpoint rx_error { bins clear={0}; bins asserted={1}; bins unknown={2}; }
-    cp_stuff_error: coverpoint stuff_error { bins clear={0}; bins asserted={1}; bins unknown={2}; }
-    cp_align_error: coverpoint align_error { bins clear={0}; bins asserted={1}; bins unknown={2}; }
-    cp_line_error: coverpoint line_error { bins clear={0}; bins asserted={1}; bins unknown={2}; }
-    cp_sync_error: coverpoint sync_error { bins clear={0}; bins asserted={1}; bins unknown={2}; }
-    cp_overflow: coverpoint overflow { bins clear={0}; bins asserted={1}; bins unknown={2}; }
+    cp_rx_error: coverpoint rx_error { bins clear={0}; bins asserted={1}; }
+    cp_stuff_error: coverpoint stuff_error { bins clear={0}; bins asserted={1}; }
+    cp_align_error: coverpoint align_error { bins clear={0}; bins asserted={1}; }
+    cp_line_error: coverpoint line_error { bins clear={0}; bins asserted={1}; }
+    cp_sync_error: coverpoint sync_error { bins clear={0}; bins asserted={1}; }
+    cp_overflow: coverpoint overflow { bins clear={0}; bins asserted={1}; }
     cp_error_count: coverpoint error_count {
       bins no_error={0};
       bins one_error={1};
       bins two_errors={2};
       bins three_or_more={[3:6]};
-      bins unknown_status={7};
     }
-    cp_bus_reset: coverpoint bus_reset { bins no_reset={0}; bins reset={1}; bins unknown={2}; }
+    cp_bus_reset: coverpoint bus_reset { bins no_reset={0}; bins reset={1}; }
     cp_line: coverpoint line_class {
-      bins j={0}; bins k={1}; bins se0={2}; bins se1={3}; bins unknown={4};
+      bins j={0}; bins k={1}; bins se0={2}; bins se1={3};
     }
-    cp_drain: coverpoint drain { bins not_draining={0}; bins draining={1}; bins unknown={2}; }
+    cp_drain: coverpoint drain { bins not_draining={0}; bins draining={1}; }
 
     x_speed_rx_error: cross cp_speed, cp_rx_error;
     x_speed_stuff_error: cross cp_speed, cp_stuff_error;
@@ -583,9 +616,9 @@ class usb_coverage extends uvm_component;
 
   // --------------------------------------------------------------------------
   // CDR event coverage. Path encoding: 0=FS/LS only, 1=HS only,
-  // 2=neither enabled, 3=both enabled, 4=unknown.
-  // Strobe-source encoding: 0=none, 1=FS/LS, 2=HS, 3=both, 4=unknown.
-  // Line class: 0=J, 1=K, 2=SE0, 3=SE1, 4=unknown.
+  // 2=neither enabled, 3=both enabled.
+  // Strobe-source encoding: 0=none, 1=FS/LS, 2=HS, 3=both.
+  // Line class: 0=J, 1=K, 2=SE0, 3=SE1.
   // --------------------------------------------------------------------------
 
   covergroup cdr_cg with function sample(
@@ -613,36 +646,36 @@ class usb_coverage extends uvm_component;
     }
     cp_path: coverpoint path {
       bins fsls_only={0}; bins hs_only={1};
-      bins no_path={2}; bins both_paths={3}; bins unknown_path={4};
+      bins no_path={2}; bins both_paths={3};
     }
-    cp_hs_enable: coverpoint hs_enable { bins off={0}; bins on={1}; bins unknown={2}; }
-    cp_fsls_enable: coverpoint fsls_enable { bins off={0}; bins on={1}; bins unknown={2}; }
+    cp_hs_enable: coverpoint hs_enable { bins off={0}; bins on={1}; }
+    cp_fsls_enable: coverpoint fsls_enable { bins off={0}; bins on={1}; }
     cp_strobe_source: coverpoint strobe_source {
       bins no_strobe={0}; bins fsls_strobe={1}; bins hs_strobe={2};
-      bins both_strobes={3}; bins unknown={4};
+      bins both_strobes={3};
     }
-    cp_global_strobe: coverpoint global_strobe { bins no={0}; bins yes={1}; bins unknown={2}; }
-    cp_edge_detect: coverpoint edge_detect { bins no_edge={0}; bins edge_detected={1}; bins unknown={2}; }
+    cp_global_strobe: coverpoint global_strobe { bins no={0}; bins yes={1}; }
+    cp_edge_detect: coverpoint edge_detect { bins no_edge={0}; bins edge_detected={1}; }
     cp_input_line: coverpoint input_line {
-      bins j={0}; bins k={1}; bins se0={2}; bins se1={3}; bins unknown={4};
+      bins j={0}; bins k={1}; bins se0={2}; bins se1={3};
     }
     cp_output_line: coverpoint output_line {
-      bins j={0}; bins k={1}; bins se0={2}; bins se1={3}; bins unknown={4};
+      bins j={0}; bins k={1}; bins se0={2}; bins se1={3};
     }
     cp_hs_meta: coverpoint hs_meta {
-      bins line_00={0}; bins line_01={1}; bins line_10={2}; bins line_11={3}; bins unknown={4};
+      bins line_00={0}; bins line_01={1}; bins line_10={2}; bins line_11={3};
     }
     cp_hs_ff: coverpoint hs_ff {
-      bins line_00={0}; bins line_01={1}; bins line_10={2}; bins line_11={3}; bins unknown={4};
+      bins line_00={0}; bins line_01={1}; bins line_10={2}; bins line_11={3};
     }
     cp_hs_output: coverpoint hs_output {
-      bins line_00={0}; bins line_01={1}; bins line_10={2}; bins line_11={3}; bins unknown={4};
+      bins line_00={0}; bins line_01={1}; bins line_10={2}; bins line_11={3};
     }
     cp_fsls_output: coverpoint fsls_output {
-      bins line_00={0}; bins line_01={1}; bins line_10={2}; bins line_11={3}; bins unknown={4};
+      bins line_00={0}; bins line_01={1}; bins line_10={2}; bins line_11={3};
     }
-    cp_mux_match: coverpoint mux_match { bins mismatch={0}; bins match={1}; bins unknown={2}; }
-    cp_path_match: coverpoint path_match { bins mismatch={0}; bins match={1}; bins unknown={2}; }
+    cp_mux_match: coverpoint mux_match { bins mismatch={0}; bins match={1}; }
+    cp_path_match: coverpoint path_match { bins mismatch={0}; bins match={1}; }
     cp_line_transition: coverpoint line_transition { bins no_transition={0}; bins transition={1}; }
 
     x_speed_path: cross cp_speed, cp_path;
@@ -716,7 +749,7 @@ class usb_coverage extends uvm_component;
     cp_old_speed: coverpoint old_speed { bins ls={0}; bins fs={1}; bins hs={2}; }
     cp_new_speed: coverpoint new_speed { bins ls={0}; bins fs={1}; bins hs={2}; }
     cp_new_path: coverpoint new_path {
-      bins fsls_only={0}; bins hs_only={1}; bins no_path={2}; bins both={3}; bins unknown={4};
+      bins fsls_only={0}; bins hs_only={1}; bins no_path={2}; bins both={3};
     }
     x_speed_transition: cross cp_old_speed, cp_new_speed {
       ignore_bins no_ls_change = binsof(cp_old_speed.ls) && binsof(cp_new_speed.ls);
@@ -733,10 +766,10 @@ class usb_coverage extends uvm_component;
 
     cp_speed: coverpoint speed { bins ls={0}; bins fs={1}; bins hs={2}; }
     cp_old_line: coverpoint old_line {
-      bins j={0}; bins k={1}; bins se0={2}; bins se1={3}; bins unknown={4};
+      bins j={0}; bins k={1}; bins se0={2}; bins se1={3};
     }
     cp_new_line: coverpoint new_line {
-      bins j={0}; bins k={1}; bins se0={2}; bins se1={3}; bins unknown={4};
+      bins j={0}; bins k={1}; bins se0={2}; bins se1={3};
     }
     x_line_transition: cross cp_old_line, cp_new_line;
     x_speed_transition: cross cp_speed, cp_old_line, cp_new_line;
@@ -749,9 +782,9 @@ class usb_coverage extends uvm_component;
 
     cp_speed: coverpoint speed { bins ls={0}; bins fs={1}; bins hs={2}; bins invalid={3}; }
     cp_output_line: coverpoint output_line {
-      bins line_00={0}; bins line_01={1}; bins line_10={2}; bins line_11={3}; bins unknown={4};
+      bins line_00={0}; bins line_01={1}; bins line_10={2}; bins line_11={3};
     }
-    cp_strobe: coverpoint strobe { bins low={0}; bins high={1}; bins unknown={2}; }
+    cp_strobe: coverpoint strobe { bins low={0}; bins high={1}; }
     x_speed_reset_line: cross cp_speed, cp_output_line;
   endgroup
 
@@ -775,34 +808,32 @@ class usb_coverage extends uvm_component;
     option.per_instance = 1;
 
     cp_speed: coverpoint speed { bins ls={0}; bins fs={1}; }
-    cp_core_en: coverpoint core_en { bins disabled={0}; bins enabled={1}; bins unknown={2}; }
-    cp_speed_changed: coverpoint speed_changed { bins stable={0}; bins changed={1}; bins unknown={2}; }
+    cp_core_en: coverpoint core_en { bins disabled={0}; bins enabled={1}; }
+    cp_speed_changed: coverpoint speed_changed { bins stable={0}; bins changed={1}; }
     cp_phase_count: coverpoint phase_count {
       bins every_phase_value[] = {[0:319]};
       bins out_of_range = {[320:511]};
-      bins unknown = {512};
     }
     cp_osr: coverpoint osr {
       bins fs_osr={40};
       bins ls_osr={320};
-      bins invalid=default;
     }
-    cp_phase_valid: coverpoint phase_valid { bins invalid={0}; bins valid={1}; bins unknown={2}; }
-    cp_sample_enable: coverpoint sample_enable { bins no_sample={0}; bins sample={1}; bins unknown={2}; }
+    cp_phase_valid: coverpoint phase_valid { bins invalid={0}; bins valid={1}; }
+    cp_sample_enable: coverpoint sample_enable { bins no_sample={0}; bins sample={1}; }
     cp_input_line: coverpoint input_line {
-      bins line_00={0}; bins line_01={1}; bins line_10={2}; bins line_11={3}; bins unknown={4};
+      bins line_00={0}; bins line_01={1}; bins line_10={2}; bins line_11={3};
     }
     cp_meta_line: coverpoint meta_line {
-      bins line_00={0}; bins line_01={1}; bins line_10={2}; bins line_11={3}; bins unknown={4};
+      bins line_00={0}; bins line_01={1}; bins line_10={2}; bins line_11={3};
     }
     cp_ff_line: coverpoint ff_line {
-      bins line_00={0}; bins line_01={1}; bins line_10={2}; bins line_11={3}; bins unknown={4};
+      bins line_00={0}; bins line_01={1}; bins line_10={2}; bins line_11={3};
     }
     cp_sync_line: coverpoint sync_line {
-      bins line_00={0}; bins line_01={1}; bins line_10={2}; bins line_11={3}; bins unknown={4};
+      bins line_00={0}; bins line_01={1}; bins line_10={2}; bins line_11={3};
     }
-    cp_edge_detect: coverpoint edge_detect { bins no_edge={0}; bins edge_detected={1}; bins unknown={2}; }
-    cp_strobe: coverpoint strobe { bins no_strobe={0}; bins strobe={1}; bins unknown={2}; }
+    cp_edge_detect: coverpoint edge_detect { bins no_edge={0}; bins edge_detected={1}; }
+    cp_strobe: coverpoint strobe { bins no_strobe={0}; bins strobe={1}; }
 
     x_speed_phase: cross cp_speed, cp_phase_count {
       // FS has 40 phase positions (0..39); LS has 320 (0..319).
@@ -901,6 +932,7 @@ class usb_coverage extends uvm_component;
   // --------------------------------------------------------------------------
 
   function int classify_byte(logic [7:0] value);
+    if ($isunknown(value)) return -1;
     case (value)
       8'h00: return 0;
       8'hFF: return 1;
@@ -917,6 +949,7 @@ class usb_coverage extends uvm_component;
   function int classify_pid(usb_packet p);
     logic [3:0] pid;
     if ((p == null) || (p.data.size() == 0)) return 0;
+    if ($isunknown(p.data[0])) return -1;
     if (p.data[0][7:4] !== ~p.data[0][3:0]) return 0;
     pid = p.data[0][3:0];
     case (pid)
@@ -949,6 +982,7 @@ class usb_coverage extends uvm_component;
     int pid_class;
 
     pid_class = classify_pid(p);
+    if (pid_class < 0) return -1;
     if ((pid_class != 5) && (pid_class != 6) &&
         (pid_class != 7) && (pid_class != 8))
       return 0;
@@ -1177,11 +1211,11 @@ class usb_coverage extends uvm_component;
   function int logic_bit_class(logic value);
     if (value === 1'b0) return 0;
     if (value === 1'b1) return 1;
-    return 2;
+    return -1;
   endfunction
 
   function int line_class(int speed, logic [1:0] line_value);
-    if ($isunknown(line_value)) return 4;
+    if ($isunknown(line_value)) return -1;
     if (line_value == 2'b00) return 2; // SE0
     if (line_value == 2'b11) return 3; // SE1
 
@@ -1193,7 +1227,7 @@ class usb_coverage extends uvm_component;
       if (line_value == 2'b10) return 0;
       if (line_value == 2'b01) return 1;
     end
-    return 4;
+    return -1;
   endfunction
 
   function int cdr_path_class(logic hs_en, logic fsls_en);
@@ -1202,12 +1236,12 @@ class usb_coverage extends uvm_component;
       2'b10: return 1;
       2'b00: return 2;
       2'b11: return 3;
-      default: return 4;
+      default: return -1;
     endcase
   endfunction
 
   function int two_bit_line_code(logic [1:0] value);
-    if ($isunknown(value)) return 4;
+    if ($isunknown(value)) return -1;
     return int'(value);
   endfunction
 
@@ -1215,10 +1249,20 @@ class usb_coverage extends uvm_component;
   // Packet sampling entry points.
   // --------------------------------------------------------------------------
 
+  function bit packet_is_known(usb_packet p);
+    if (p == null) return 0;
+    if ($isunknown(p.speed) || $isunknown(p.sof) || $isunknown(p.gap_clks))
+      return 0;
+    foreach (p.data[i]) begin
+      if ($isunknown(p.data[i])) return 0;
+    end
+    return 1;
+  endfunction
+
   function void sample_packet(usb_packet p, int direction);
     int length;
 
-    if (p == null) return;
+    if (!packet_is_known(p)) return;
     length = p.data.size();
 
     packet_cg.sample(
@@ -1244,7 +1288,7 @@ class usb_coverage extends uvm_component;
   function void write_cov_tx(usb_packet p);
     longint unsigned span;
     sample_packet(p, 0);
-    if ((p != null) && (p.last_accept_cycle >= p.accept_cycle)) begin
+    if (packet_is_known(p) && (p.last_accept_cycle >= p.accept_cycle)) begin
       span = p.last_accept_cycle - p.accept_cycle;
       if (span <= 32'h7fffffff)
         tx_packet_timing_cg.sample(int'(p.speed), p.data.size(), int'(span));
@@ -1254,7 +1298,7 @@ class usb_coverage extends uvm_component;
   function void write_cov_rx(usb_packet p);
     longint unsigned span;
     sample_packet(p, 1);
-    if ((p != null) && (p.last_accept_cycle >= p.accept_cycle)) begin
+    if (packet_is_known(p) && (p.last_accept_cycle >= p.accept_cycle)) begin
       span = p.last_accept_cycle - p.accept_cycle;
       if ((span <= 32'h7fffffff) && (p.gap_clks <= 32'h7fffffff))
         rx_packet_timing_cg.sample(
@@ -1281,6 +1325,7 @@ class usb_coverage extends uvm_component;
     int eop_class;
     int aligned;
     int tail_run;
+    bit wire_has_unknown;
     int gap_clocks;
     int gap_bits;
     logic [1:0] current_symbol;
@@ -1292,7 +1337,7 @@ class usb_coverage extends uvm_component;
 
     if (f == null) return;
     if (f.samples.size() == 0) begin
-      tx_wire_cg.sample(int'(f.speed), 0, 0, 0, 0, 4, 0, 0);
+      tx_wire_cg.sample(int'(f.speed), 0, 0, 0, 0, -1, 0, 0);
       tx_wire_decode_cg.sample(int'(f.speed), 0, 0);
       return;
     end
@@ -1325,15 +1370,19 @@ class usb_coverage extends uvm_component;
     transitions = 0;
     se0_count = 0;
     se1_count = 0;
-    final_class = 4;
+    final_class = -1;
     eop_class = 0;
+    wire_has_unknown = 0;
+    foreach (f.samples[i]) begin
+      if ($isunknown(f.samples[i])) wire_has_unknown = 1;
+    end
 
     if (symbol_count > 0) begin
       previous_symbol = f.samples[0];
       for (int i = 0; i < symbol_count; i++) begin
         current_symbol = f.samples[i*cpb];
         if ($isunknown(current_symbol)) begin
-          final_class = 4;
+          final_class = -1;
         end else begin
           if (current_symbol == 2'b00) se0_count++;
           if (current_symbol == 2'b11) se1_count++;
@@ -1372,10 +1421,10 @@ class usb_coverage extends uvm_component;
       end
     end
 
-    // Unknown line values are classified separately from malformed EOP.
-    if ($isunknown(f.samples[f.samples.size()-1])) begin
-      final_class = 4;
-      eop_class = 4;
+    // X/Z-containing wire frames do not contribute to line/EOP bins.
+    if (wire_has_unknown) begin
+      tx_wire_decode_cg.sample(int'(f.speed), 0, 0);
+      return;
     end
 
     tx_wire_cg.sample(
@@ -1416,7 +1465,7 @@ class usb_coverage extends uvm_component;
     stall_cycles = 0;
     stall_speed = 3;
     stall_byte = 5;
-    stall_marker = 4;
+    stall_marker = -1;
 
     forever begin
       @(posedge vif.clk);
@@ -1428,9 +1477,10 @@ class usb_coverage extends uvm_component;
         previous_tx_active = -1;
         previous_underrun = -1;
       end else begin
-        speed_value = $isunknown(vif.phy01_selected_speed) ? 3 : int'(vif.phy01_selected_speed);
+        if ($isunknown(vif.phy01_selected_speed)) continue;
+        speed_value = int'(vif.phy01_selected_speed);
         if ($isunknown({vif.sie_sop, vif.sie_eop}))
-          marker_value = 4;
+          marker_value = -1;
         else
           marker_value = (vif.sie_sop ? 2 : 0) + (vif.sie_eop ? 1 : 0);
 
@@ -1523,7 +1573,7 @@ class usb_coverage extends uvm_component;
       if (vif.rst_n !== 1'b1) begin
         if (!reset_seen) begin
           cdr_reset_cg.sample(
-            $isunknown(vif.phy01_selected_speed) ? 3 : int'(vif.phy01_selected_speed),
+            (!$isunknown(vif.phy01_selected_speed)) ? int'(vif.phy01_selected_speed) : -1,
             two_bit_line_code({vif.cdr_dp_out, vif.cdr_dm_out}),
             logic_bit_class(vif.cdr_strobe)
           );
@@ -1544,7 +1594,8 @@ class usb_coverage extends uvm_component;
       end else begin
         reset_seen = 0;
 
-        speed_value = $isunknown(vif.phy01_selected_speed) ? 3 : int'(vif.phy01_selected_speed);
+        if ($isunknown(vif.phy01_selected_speed)) continue;
+        speed_value = int'(vif.phy01_selected_speed);
         input_line = {vif.analog_dp, vif.analog_dm};
         current_input_line = line_class(speed_value, input_line);
         current_output_line = line_class(
@@ -1552,7 +1603,7 @@ class usb_coverage extends uvm_component;
         );
 
         current_path = cdr_path_class(vif.cdr_hs_en, vif.cdr_fsls_en);
-        strobe_source = 4;
+        strobe_source = -1;
         if (!$isunknown({vif.cdr_fsls_strobe, vif.cdr_hs_strobe})) begin
           case ({vif.cdr_hs_strobe, vif.cdr_fsls_strobe})
             2'b00: strobe_source = 0;
@@ -1563,18 +1614,18 @@ class usb_coverage extends uvm_component;
         end
 
         if ($isunknown({vif.cdr_dp_out, vif.cdr_dm_out})) begin
-          mux_match = 2;
+          mux_match = -1;
         end else if (vif.cdr_is_hs === 1'b1) begin
           mux_match = ({vif.cdr_dp_out, vif.cdr_dm_out} === vif.cdr_hs_out) ? 1 : 0;
         end else if (vif.cdr_is_hs === 1'b0) begin
           mux_match = ({vif.cdr_dp_out, vif.cdr_dm_out} === vif.cdr_fsls_out) ? 1 : 0;
         end else begin
-          mux_match = 2;
+          mux_match = -1;
         end
 
         if ($isunknown({vif.phy01_selected_speed, vif.cdr_is_hs,
                         vif.cdr_hs_en, vif.cdr_fsls_en})) begin
-          path_match = 2;
+          path_match = -1;
         end else if (speed_value == 2) begin
           path_match = ((vif.cdr_is_hs === 1'b1) &&
                         (vif.cdr_hs_en === 1'b1) &&
@@ -1584,7 +1635,7 @@ class usb_coverage extends uvm_component;
                         (vif.cdr_hs_en === 1'b0) &&
                         (vif.cdr_fsls_en === 1'b1)) ? 1 : 0;
         end else begin
-          path_match = 2;
+          path_match = -1;
         end
 
         speed_changed = 0;
@@ -1720,8 +1771,8 @@ class usb_coverage extends uvm_component;
             speed_value,
             logic_bit_class(vif.cdr_fsls_core_en),
             logic_bit_class(vif.cdr_fsls_speed_changed),
-            $isunknown(vif.cdr_fsls_phase_count) ? 512 : int'(vif.cdr_fsls_phase_count),
-            $isunknown(vif.cdr_fsls_osr) ? 511 : int'(vif.cdr_fsls_osr),
+            $isunknown(vif.cdr_fsls_phase_count) ? -1 : int'(vif.cdr_fsls_phase_count),
+            $isunknown(vif.cdr_fsls_osr) ? -1 : int'(vif.cdr_fsls_osr),
             logic_bit_class(vif.cdr_fsls_phase_valid),
             logic_bit_class(vif.cdr_fsls_sample_enable),
             line_class(speed_value, input_line),
@@ -1752,7 +1803,7 @@ class usb_coverage extends uvm_component;
         end
 
         if (status_vector == 64) begin
-          error_count = 7;
+          error_count = -1;
         end else begin
           error_count = 0;
           if (vif.rx_error === 1'b1) error_count++;
@@ -1764,7 +1815,7 @@ class usb_coverage extends uvm_component;
         end
 
         if ($isunknown({vif.rx_sop, vif.rx_eop}))
-          rx_marker = 4;
+          rx_marker = -1;
         else
           rx_marker = (vif.rx_sop ? 2 : 0) + (vif.rx_eop ? 1 : 0);
 
@@ -1848,4 +1899,5 @@ class usb_coverage extends uvm_component;
   endfunction
 
 endclass
+
 

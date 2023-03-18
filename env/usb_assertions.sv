@@ -38,3 +38,4 @@ module usb_assertions(usb_if vif);
   endproperty
   a_rx_output_hold: assert property(rx_output_hold) else $error("RX SIE output changed without enable");
 endmodule
+
