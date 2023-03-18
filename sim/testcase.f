@@ -1,6 +1,6 @@
 # USB 2.0 PHY UVM regression list
-# Audited against the source files included by env/usb_tb_pkg.sv in dec_15-main (3).zip
-# and the matching updated tests (2).zip.
+# Audited against dec_15-main (4).zip and tests (3).zip.
+# The tests archive source files are byte-for-byte identical to dec_15-main/tests/*.sv.
 #
 # Format consumed by sim/MC_regression.py:
 #   <registered_test_class> <repeat_count> <speed_profile>
@@ -9,18 +9,23 @@
 #   ALL   : run separate LS (USB_SPEED=0), FS (1), and HS-capable (2) simulations.
 #   LS_FS : run separate LS and FS simulations.
 #   HS    : run one HS-capable simulation (USB_SPEED=2).
-#   MIXED : run once with initial USB_SPEED=1; the test changes speed internally
-#           using configure_speed(), including reset/reconnect and HS chirp setup.
+#   MIXED : run once with initial USB_SPEED=1; the test selects or changes
+#           speed internally during run_phase(). See each test implementation
+#           for whether it uses configure_speed() or controlled CDR stimulus.
 #
 # Source-driven profile notes:
-#   usb_phy_rx_random_fault_recovery_test and
-#   usb_phy_mixed_path_random_regression_test explicitly keep device capability
-#   fixed for one run, so they use ALL (not MIXED).
-#   Other MIXED entries select/change speed internally in their run_phase().
+#   usb_phy_rx_random_fault_recovery_test,
+#   usb_phy_mixed_path_random_regression_test,
+#   usb_phy_mixed_fault_recovery_test, and
+#   usb_phy_random_recovery_matrix_test keep device capability fixed per run;
+#   they use ALL (separate LS, FS and HS-capable simulations).
+#   TX/RX random traffic and elastic stress tests select speed between packets;
+#   CDR random timing changes the speed of its external CDR stimulus internally.
 #   usb_phy_tx_data_rate_clk_test is handled specially by MC_regression.py, which
 #   adds +USB_DEVICE_CLASS=LS_ONLY/FS_ONLY/HS_CAPABLE for each ALL run.
 #
 # Registered runnable test classes: 76
+# Expected regression runs with the profiles below: 208
 # Excluded from normal regression:
 #   usb_base_test, usb_fault_base (base classes)
 #   usb_phy_hs_reset_chirp_gap_test   (legacy PHY-22 gap test)
@@ -83,9 +88,9 @@ usb_phy_cdr_sample_cadence_test                      1 ALL
 usb_phy_cdr_timing_boundary_test                     1 LS_FS
 usb_phy_cdr_v8_rate_phase_test                       1 ALL
 usb_phy_hs_eop_sof_matrix_test                       1 HS
-usb_phy_mixed_fault_recovery_test                    1 MIXED
+usb_phy_mixed_fault_recovery_test                    1 ALL
 usb_phy_mixed_smoke_test                             1 ALL
-usb_phy_random_recovery_matrix_test                  1 MIXED
+usb_phy_random_recovery_matrix_test                  1 ALL
 usb_phy_reset_clock_mode_v2_test                     1 ALL
 usb_phy_reset_inflight_test                          1 ALL
 usb_phy_reset_position_phase_cross_test              1 ALL
@@ -115,4 +120,5 @@ usb_phy_tx_random_test                               1 ALL
 usb_phy_tx_reset_phase_matrix_test                   1 ALL
 usb_phy_tx_test                                      1 ALL
 usb_phy_tx_underrun_test                             1 ALL
+
 
